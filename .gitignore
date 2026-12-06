@@ -1,0 +1,33 @@
+# Local AI assistant instructions
+.github/copilot-instructions.md
+
+# macOS system files
+.DS_Store
+
+# Local editor settings
+.vscode/
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+
+# SSH private keys
+id_rsa
+id_ed25519
+id_ecdsa
+id_dsa
+
+# Local sensitive data
+/secrets/
+/runtime/
+
+# Generated logs and test results
+/logs/
+*.log
+/TestResults/
+/coverage/
