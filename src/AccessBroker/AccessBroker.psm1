@@ -3,16 +3,19 @@
 $privatePath = Join-Path -Path $PSScriptRoot -ChildPath 'Private'
 $publicPath = Join-Path -Path $PSScriptRoot -ChildPath 'Public'
 
+# Stop module loading when function discovery fails.
 $privateParams = @{
-    Path   = $privatePath
-    Filter = '*.ps1'
-    File   = $true
+    LiteralPath = $privatePath
+    Filter      = '*.ps1'
+    File        = $true
+    ErrorAction = 'Stop'
 }
 
 $publicParams = @{
-    Path   = $publicPath
-    Filter = '*.ps1'
-    File   = $true
+    LiteralPath = $publicPath
+    Filter      = '*.ps1'
+    File        = $true
+    ErrorAction = 'Stop'
 }
 
 $privateFiles = Get-ChildItem @privateParams
@@ -32,7 +35,6 @@ foreach ($file in $publicFiles) {
 }
 
 #endregion
-
 
 #region Export public functions
 
