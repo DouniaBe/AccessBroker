@@ -36,6 +36,7 @@
         'New-ABCertificateAuthority'
         'New-ABCertificate'
         'Get-ABCertificate'
+        'Test-ABInventory'
     )
 
     CmdletsToExport = @()
