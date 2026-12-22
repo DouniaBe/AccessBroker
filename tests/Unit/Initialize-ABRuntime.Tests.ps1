@@ -1,6 +1,9 @@
 Describe 'Initialize-ABRuntime' {
 
     BeforeAll {
+        # Shared test state is reused across Pester lifecycle blocks.
+        $testState = @{}
+
         $manifestPath = Join-Path -Path $PSScriptRoot `
             -ChildPath '../../src/AccessBroker/AccessBroker.psd1'
 
@@ -11,9 +14,9 @@ Describe 'Initialize-ABRuntime' {
             ErrorAction = 'Stop'
         }
 
-        $module = Import-Module @importParams
+        $testState.Module = Import-Module @importParams
 
-        $expectedDirectories = @(
+        $testState.ExpectedDirectories = @(
             'ca'
             'certificates'
             'registry'
@@ -25,13 +28,13 @@ Describe 'Initialize-ABRuntime' {
 
     BeforeEach {
         # Isolate each test from the real runtime and other tests.
-        $runtimePath = Join-Path -Path $TestDrive `
+        $testState.RuntimePath = Join-Path -Path $TestDrive `
             -ChildPath "runtime-$([guid]::NewGuid())"
     }
 
     AfterAll {
-        if ($module) {
-            Remove-Module -ModuleInfo $module
+        if ($testState.Module) {
+            Remove-Module -ModuleInfo $testState.Module
         }
     }
 
@@ -40,53 +43,53 @@ Describe 'Initialize-ABRuntime' {
     Context 'Runtime creation' {
 
         It 'Creates the runtime root directory' {
-            Test-Path -LiteralPath $runtimePath |
+            Test-Path -LiteralPath $testState.RuntimePath |
                 Should -BeFalse
 
-            $null = & $module {
+            $null = & $testState.Module {
                 param($path)
 
                 Initialize-ABRuntime -RuntimePath $path
-            } $runtimePath
+            } $testState.RuntimePath
 
-            Test-Path -LiteralPath $runtimePath -PathType Container |
+            Test-Path -LiteralPath $testState.RuntimePath -PathType Container |
                 Should -BeTrue
         }
 
         It 'Creates all six expected runtime subdirectories' {
-            $null = & $module {
+            $null = & $testState.Module {
                 param($path)
 
                 Initialize-ABRuntime -RuntimePath $path
-            } $runtimePath
+            } $testState.RuntimePath
 
             $directories = @(
-                Get-ChildItem -LiteralPath $runtimePath `
+                Get-ChildItem -LiteralPath $testState.RuntimePath `
                     -Directory -Force
             )
 
             $directories.Count | Should -Be 6
 
-            foreach ($name in $expectedDirectories) {
+            foreach ($name in $testState.ExpectedDirectories) {
                 $directories.Name | Should -Contain $name
             }
         }
 
         It 'Returns the expected runtime path object' {
-            $paths = & $module {
+            $paths = & $testState.Module {
                 param($path)
 
                 Initialize-ABRuntime -RuntimePath $path
-            } $runtimePath
+            } $testState.RuntimePath
 
-            $expectedPaths = & $module {
+            $expectedPaths = & $testState.Module {
                 param($path)
 
                 Get-ABRuntimePaths -RuntimePath $path
-            } $runtimePath
+            } $testState.RuntimePath
 
             @($paths.PSObject.Properties).Count |
-                Should -Be 13
+                Should -Be 14
 
             foreach ($property in $expectedPaths.PSObject.Properties) {
                 $paths.($property.Name) |
@@ -95,14 +98,14 @@ Describe 'Initialize-ABRuntime' {
         }
 
         It 'Does not create unexpected runtime files' {
-            $null = & $module {
+            $null = & $testState.Module {
                 param($path)
 
                 Initialize-ABRuntime -RuntimePath $path
-            } $runtimePath
+            } $testState.RuntimePath
 
             $files = @(
-                Get-ChildItem -LiteralPath $runtimePath `
+                Get-ChildItem -LiteralPath $testState.RuntimePath `
                     -File -Recurse -Force
             )
 
@@ -112,20 +115,20 @@ Describe 'Initialize-ABRuntime' {
         It 'Creates Unix directories with permissions 0700' `
             -Skip:($IsWindows) {
 
-            $null = & $module {
+            $null = & $testState.Module {
                 param($path)
 
                 Initialize-ABRuntime -RuntimePath $path
-            } $runtimePath
+            } $testState.RuntimePath
 
             $requiredMode = [System.IO.UnixFileMode]::UserRead -bor
                 [System.IO.UnixFileMode]::UserWrite -bor
                 [System.IO.UnixFileMode]::UserExecute
 
             $directories = @(
-                Get-Item -LiteralPath $runtimePath
+                Get-Item -LiteralPath $testState.RuntimePath
 
-                Get-ChildItem -LiteralPath $runtimePath `
+                Get-ChildItem -LiteralPath $testState.RuntimePath `
                     -Directory -Force
             )
 
@@ -146,31 +149,31 @@ Describe 'Initialize-ABRuntime' {
     Context 'Existing runtime data' {
 
         It 'Supports repeated initialization' {
-            $firstResult = & $module {
+            $firstResult = & $testState.Module {
                 param($path)
 
                 Initialize-ABRuntime -RuntimePath $path
-            } $runtimePath
+            } $testState.RuntimePath
 
-            $secondResult = & $module {
+            $secondResult = & $testState.Module {
                 param($path)
 
                 Initialize-ABRuntime -RuntimePath $path
-            } $runtimePath
+            } $testState.RuntimePath
 
             $secondResult.RootPath |
                 Should -Be $firstResult.RootPath
 
-            @(Get-ChildItem -LiteralPath $runtimePath -Force).Count |
+            @(Get-ChildItem -LiteralPath $testState.RuntimePath -Force).Count |
                 Should -Be 6
         }
 
         It 'Preserves existing runtime files' {
-            $paths = & $module {
+            $paths = & $testState.Module {
                 param($path)
 
                 Initialize-ABRuntime -RuntimePath $path
-            } $runtimePath
+            } $testState.RuntimePath
 
             $contentParams = @{
                 LiteralPath = $paths.CAPrivateKeyPath
@@ -184,11 +187,11 @@ Describe 'Initialize-ABRuntime' {
                 -LiteralPath $paths.CAPrivateKeyPath `
                 -Algorithm SHA256
 
-            $null = & $module {
+            $null = & $testState.Module {
                 param($path)
 
                 Initialize-ABRuntime -RuntimePath $path
-            } $runtimePath
+            } $testState.RuntimePath
 
             $hashAfter = Get-FileHash `
                 -LiteralPath $paths.CAPrivateKeyPath `
@@ -201,11 +204,11 @@ Describe 'Initialize-ABRuntime' {
         }
 
         It 'Recreates a missing runtime subdirectory' {
-            $paths = & $module {
+            $paths = & $testState.Module {
                 param($path)
 
                 Initialize-ABRuntime -RuntimePath $path
-            } $runtimePath
+            } $testState.RuntimePath
 
             Remove-Item -LiteralPath $paths.LogsPath `
                 -ErrorAction Stop
@@ -213,11 +216,11 @@ Describe 'Initialize-ABRuntime' {
             Test-Path -LiteralPath $paths.LogsPath |
                 Should -BeFalse
 
-            $null = & $module {
+            $null = & $testState.Module {
                 param($path)
 
                 Initialize-ABRuntime -RuntimePath $path
-            } $runtimePath
+            } $testState.RuntimePath
 
             Test-Path -LiteralPath $paths.LogsPath -PathType Container |
                 Should -BeTrue
@@ -231,53 +234,53 @@ Describe 'Initialize-ABRuntime' {
     Context 'File system conflicts' {
 
         It 'Rejects an existing file at the runtime root' {
-            Set-Content -LiteralPath $runtimePath `
+            Set-Content -LiteralPath $testState.RuntimePath `
                 -Value 'Existing root file' `
                 -ErrorAction Stop
 
             {
-                & $module {
+                & $testState.Module {
                     param($path)
 
                     Initialize-ABRuntime -RuntimePath $path
-                } $runtimePath
+                } $testState.RuntimePath
             } | Should -Throw `
                 -ExpectedMessage '*conflicts with an existing file*'
 
-            Get-Content -LiteralPath $runtimePath |
+            Get-Content -LiteralPath $testState.RuntimePath |
                 Should -Be 'Existing root file'
         }
 
         It 'Rejects a conflicting file without creating other directories' {
-            $null = & $module {
+            $null = & $testState.Module {
                 param($path)
 
                 Initialize-ABRuntime -RuntimePath $path
-            } $runtimePath
+            } $testState.RuntimePath
 
-            foreach ($name in $expectedDirectories) {
-                $directory = Join-Path $runtimePath $name
+            foreach ($name in $testState.ExpectedDirectories) {
+                $directory = Join-Path $testState.RuntimePath $name
 
                 Remove-Item -LiteralPath $directory `
                     -ErrorAction Stop
             }
 
-            $conflictFile = Join-Path $runtimePath 'registry'
+            $conflictFile = Join-Path $testState.RuntimePath 'registry'
 
             Set-Content -LiteralPath $conflictFile `
                 -Value 'Existing registry file' `
                 -ErrorAction Stop
 
             {
-                & $module {
+                & $testState.Module {
                     param($path)
 
                     Initialize-ABRuntime -RuntimePath $path
-                } $runtimePath
+                } $testState.RuntimePath
             } | Should -Throw `
                 -ExpectedMessage '*conflicts with an existing file*'
 
-            @(Get-ChildItem -LiteralPath $runtimePath -Force).Count |
+            @(Get-ChildItem -LiteralPath $testState.RuntimePath -Force).Count |
                 Should -Be 1
 
             Get-Content -LiteralPath $conflictFile |
@@ -287,11 +290,11 @@ Describe 'Initialize-ABRuntime' {
         It 'Rejects a symbolic link without modifying its target' `
             -Skip:($IsWindows) {
 
-            $paths = & $module {
+            $paths = & $testState.Module {
                 param($path)
 
                 Initialize-ABRuntime -RuntimePath $path
-            } $runtimePath
+            } $testState.RuntimePath
 
             Remove-Item -LiteralPath $paths.CAPath `
                 -ErrorAction Stop
@@ -313,11 +316,11 @@ Describe 'Initialize-ABRuntime' {
             $null = New-Item @linkParams
 
             {
-                & $module {
+                & $testState.Module {
                     param($path)
 
                     Initialize-ABRuntime -RuntimePath $path
-                } $runtimePath
+                } $testState.RuntimePath
             } | Should -Throw `
                 -ExpectedMessage '*must not be a symbolic link*'
 
@@ -331,11 +334,11 @@ Describe 'Initialize-ABRuntime' {
         It 'Rejects a dangling symbolic link' `
             -Skip:($IsWindows) {
 
-            $paths = & $module {
+            $paths = & $testState.Module {
                 param($path)
 
                 Initialize-ABRuntime -RuntimePath $path
-            } $runtimePath
+            } $testState.RuntimePath
 
             Remove-Item -LiteralPath $paths.CAPath `
                 -ErrorAction Stop
@@ -349,11 +352,11 @@ Describe 'Initialize-ABRuntime' {
             )
 
             {
-                & $module {
+                & $testState.Module {
                     param($path)
 
                     Initialize-ABRuntime -RuntimePath $path
-                } $runtimePath
+                } $testState.RuntimePath
             } | Should -Throw `
                 -ExpectedMessage '*must not be a symbolic link*'
 
@@ -378,41 +381,41 @@ Describe 'Initialize-ABRuntime' {
             -Skip:($IsWindows) {
 
             $null = [System.IO.Directory]::CreateDirectory(
-                $runtimePath
+                $testState.RuntimePath
             )
 
             $insecureMode = [System.IO.UnixFileMode]493
 
             [System.IO.File]::SetUnixFileMode(
-                $runtimePath,
+                $testState.RuntimePath,
                 $insecureMode
             )
 
             {
-                & $module {
+                & $testState.Module {
                     param($path)
 
                     Initialize-ABRuntime -RuntimePath $path
-                } $runtimePath
+                } $testState.RuntimePath
             } | Should -Throw `
                 -ExpectedMessage '*must have permissions 0700*'
 
             [System.IO.File]::GetUnixFileMode(
-                $runtimePath
+                $testState.RuntimePath
             ) | Should -Be $insecureMode
 
-            @(Get-ChildItem -LiteralPath $runtimePath -Force).Count |
+            @(Get-ChildItem -LiteralPath $testState.RuntimePath -Force).Count |
                 Should -Be 0
         }
 
         It 'Rejects insecure subdirectory permissions' `
             -Skip:($IsWindows) {
 
-            $paths = & $module {
+            $paths = & $testState.Module {
                 param($path)
 
                 Initialize-ABRuntime -RuntimePath $path
-            } $runtimePath
+            } $testState.RuntimePath
 
             $insecureMode = [System.IO.UnixFileMode]493
 
@@ -422,11 +425,11 @@ Describe 'Initialize-ABRuntime' {
             )
 
             {
-                & $module {
+                & $testState.Module {
                     param($path)
 
                     Initialize-ABRuntime -RuntimePath $path
-                } $runtimePath
+                } $testState.RuntimePath
             } | Should -Throw `
                 -ExpectedMessage '*must have permissions 0700*'
 
@@ -443,10 +446,10 @@ Describe 'Initialize-ABRuntime' {
     Context 'Input validation' {
 
         It 'Rejects a runtime path with a missing parent directory' {
-            $nestedPath = Join-Path $runtimePath 'nested-runtime'
+            $nestedPath = Join-Path $testState.RuntimePath 'nested-runtime'
 
             {
-                & $module {
+                & $testState.Module {
                     param($path)
 
                     Initialize-ABRuntime -RuntimePath $path
@@ -454,13 +457,13 @@ Describe 'Initialize-ABRuntime' {
             } | Should -Throw `
                 -ExpectedMessage '*parent directory must already exist*'
 
-            Test-Path -LiteralPath $runtimePath |
+            Test-Path -LiteralPath $testState.RuntimePath |
                 Should -BeFalse
         }
 
         It 'Rejects an empty runtime path' {
             {
-                & $module {
+                & $testState.Module {
                     Initialize-ABRuntime -RuntimePath ''
                 }
             } | Should -Throw `
@@ -469,7 +472,7 @@ Describe 'Initialize-ABRuntime' {
 
         It 'Rejects a null runtime path' {
             {
-                & $module {
+                & $testState.Module {
                     Initialize-ABRuntime -RuntimePath $null
                 }
             } | Should -Throw `
@@ -478,7 +481,7 @@ Describe 'Initialize-ABRuntime' {
 
         It 'Rejects a whitespace-only runtime path' {
             {
-                & $module {
+                & $testState.Module {
                     Initialize-ABRuntime -RuntimePath '   '
                 }
             } | Should -Throw `
@@ -487,7 +490,7 @@ Describe 'Initialize-ABRuntime' {
 
         It 'Rejects a non-file-system provider' {
             {
-                & $module {
+                & $testState.Module {
                     Initialize-ABRuntime -RuntimePath 'Env:PATH'
                 }
             } | Should -Throw `
@@ -498,7 +501,7 @@ Describe 'Initialize-ABRuntime' {
             $specialPath = Join-Path -Path $TestDrive `
                 -ChildPath 'runtime [test] with spaces'
 
-            $paths = & $module {
+            $paths = & $testState.Module {
                 param($path)
 
                 Initialize-ABRuntime -RuntimePath $path

@@ -31,6 +31,11 @@ function Get-ABRuntimePaths {
         System.Management.Automation.PSCustomObject
     #>
 
+    [System.Diagnostics.CodeAnalysis.SuppressMessageAttribute(
+        'PSUseSingularNouns',
+        '',
+        Justification = 'This private helper returns a structured collection of runtime paths. The existing name is retained for consistency with its callers.'
+    )]
     [CmdletBinding()]
     param (
         [Parameter()]
@@ -73,6 +78,7 @@ function Get-ABRuntimePaths {
         CertificatesPath  = $certificatesPath
         RegistryPath      = $registryPath
         RegistryFilePath  = Join-Path -Path $registryPath -ChildPath 'certificates.json'
+        RegistryLockPath  = Join-Path -Path $registryPath -ChildPath 'registry.lock'
         LogsPath          = $logsPath
         ConfigPath        = $configPath
         PolicyFilePath    = Join-Path -Path $configPath -ChildPath 'Policy.psd1'

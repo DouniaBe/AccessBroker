@@ -1,6 +1,8 @@
 Describe 'Write-ABLogEvent' {
 
     BeforeAll {
+        $testState = @{}
+
         $manifestPath = Join-Path -Path $PSScriptRoot `
             -ChildPath '../../src/AccessBroker/AccessBroker.psd1'
 
@@ -11,30 +13,30 @@ Describe 'Write-ABLogEvent' {
             ErrorAction = 'Stop'
         }
 
-        $module = Import-Module @importParams
+        $testState.Module = Import-Module @importParams
     }
 
     BeforeEach {
         # Isolate each test from the real AccessBroker runtime.
-        $runtimePath = Join-Path -Path $TestDrive `
+        $testState.RuntimePath = Join-Path -Path $TestDrive `
             -ChildPath "logging-$([guid]::NewGuid())"
 
-        $logFilePath = Join-Path -Path $runtimePath `
+        $testState.LogFilePath = Join-Path -Path $testState.RuntimePath `
             -ChildPath 'logs/accessbroker.jsonl'
 
-        $eventParams = @{
+        $testState.EventParams = @{
             OperationId = 'test-001'
             Level       = 'Information'
             Component   = 'Certificate'
             EventType   = 'CertificateIssued'
             Message     = 'Synthetic certificate issuance event.'
-            RuntimePath = $runtimePath
+            RuntimePath = $testState.RuntimePath
         }
     }
 
     AfterAll {
-        if ($module) {
-            Remove-Module -ModuleInfo $module
+        if ($testState.Module) {
+            Remove-Module -ModuleInfo $testState.Module
         }
     }
 
@@ -43,25 +45,25 @@ Describe 'Write-ABLogEvent' {
     Context 'Event creation' {
 
         It 'Creates the log file automatically' {
-            Test-Path -LiteralPath $logFilePath |
+            Test-Path -LiteralPath $testState.LogFilePath |
                 Should -BeFalse
 
-            $null = & $module {
+            $null = & $testState.Module {
                 param($parameters)
 
                 Write-ABLogEvent @parameters
-            } $eventParams
+            } $testState.EventParams
 
-            Test-Path -LiteralPath $logFilePath -PathType Leaf |
+            Test-Path -LiteralPath $testState.LogFilePath -PathType Leaf |
                 Should -BeTrue
         }
 
         It 'Returns exactly the expected event properties' {
-            $result = & $module {
+            $result = & $testState.Module {
                 param($parameters)
 
                 Write-ABLogEvent @parameters
-            } $eventParams
+            } $testState.EventParams
 
             $expectedProperties = @(
                 'TimestampUtc'
@@ -86,23 +88,23 @@ Describe 'Write-ABLogEvent' {
             }
 
             $result.OperationId |
-                Should -Be $eventParams.OperationId
+                Should -Be $testState.EventParams.OperationId
 
             $result.Event |
-                Should -Be $eventParams.EventType
+                Should -Be $testState.EventParams.EventType
 
             $result.Message |
-                Should -Be $eventParams.Message
+                Should -Be $testState.EventParams.Message
         }
 
         It 'Returns a valid UTC timestamp' {
             $before = [DateTimeOffset]::UtcNow
 
-            $result = & $module {
+            $result = & $testState.Module {
                 param($parameters)
 
                 Write-ABLogEvent @parameters
-            } $eventParams
+            } $testState.EventParams
 
             $after = [DateTimeOffset]::UtcNow
 
@@ -123,14 +125,14 @@ Describe 'Write-ABLogEvent' {
         }
 
         It 'Persists a valid JSON object on one line' {
-            $null = & $module {
+            $null = & $testState.Module {
                 param($parameters)
 
                 Write-ABLogEvent @parameters
-            } $eventParams
+            } $testState.EventParams
 
             $lines = @(
-                Get-Content -LiteralPath $logFilePath
+                Get-Content -LiteralPath $testState.LogFilePath
             )
 
             $lines.Count | Should -Be 1
@@ -139,19 +141,19 @@ Describe 'Write-ABLogEvent' {
                 ConvertFrom-Json -ErrorAction Stop
 
             $record.OperationId |
-                Should -Be $eventParams.OperationId
+                Should -Be $testState.EventParams.OperationId
 
             $record.Level |
-                Should -Be $eventParams.Level
+                Should -Be $testState.EventParams.Level
 
             $record.Component |
-                Should -Be $eventParams.Component
+                Should -Be $testState.EventParams.Component
 
             $record.Event |
-                Should -Be $eventParams.EventType
+                Should -Be $testState.EventParams.EventType
 
             $record.Message |
-                Should -Be $eventParams.Message
+                Should -Be $testState.EventParams.Message
         }
     }
 
@@ -163,17 +165,17 @@ Describe 'Write-ABLogEvent' {
 
         It 'Appends multiple events to the same log file' {
             foreach ($index in 1..3) {
-                $eventParams.OperationId = "test-$index"
+                $testState.EventParams.OperationId = "test-$index"
 
-                $null = & $module {
+                $null = & $testState.Module {
                     param($parameters)
 
                     Write-ABLogEvent @parameters
-                } $eventParams
+                } $testState.EventParams
             }
 
             $lines = @(
-                Get-Content -LiteralPath $logFilePath
+                Get-Content -LiteralPath $testState.LogFilePath
             )
 
             $lines.Count | Should -Be 3
@@ -188,26 +190,26 @@ Describe 'Write-ABLogEvent' {
         }
 
         It 'Preserves existing log entries' {
-            $null = & $module {
+            $null = & $testState.Module {
                 param($parameters)
 
                 Write-ABLogEvent @parameters
-            } $eventParams
+            } $testState.EventParams
 
             $originalLine = Get-Content `
-                -LiteralPath $logFilePath
+                -LiteralPath $testState.LogFilePath
 
-            $eventParams.OperationId = 'test-002'
-            $eventParams.Message = 'Second synthetic event.'
+            $testState.EventParams.OperationId = 'test-002'
+            $testState.EventParams.Message = 'Second synthetic event.'
 
-            $null = & $module {
+            $null = & $testState.Module {
                 param($parameters)
 
                 Write-ABLogEvent @parameters
-            } $eventParams
+            } $testState.EventParams
 
             $lines = @(
-                Get-Content -LiteralPath $logFilePath
+                Get-Content -LiteralPath $testState.LogFilePath
             )
 
             $lines.Count | Should -Be 2
@@ -222,11 +224,11 @@ Describe 'Write-ABLogEvent' {
     Context 'Metadata and encoding' {
 
         It 'Stores omitted optional metadata as null' {
-            $result = & $module {
+            $result = & $testState.Module {
                 param($parameters)
 
                 Write-ABLogEvent @parameters
-            } $eventParams
+            } $testState.EventParams
 
             ($null -eq $result.Host) |
                 Should -BeTrue
@@ -237,7 +239,7 @@ Describe 'Write-ABLogEvent' {
             ($null -eq $result.TransportMode) |
                 Should -BeTrue
 
-            $record = Get-Content -LiteralPath $logFilePath |
+            $record = Get-Content -LiteralPath $testState.LogFilePath |
                 ConvertFrom-Json -ErrorAction Stop
 
             ($null -eq $record.Host) |
@@ -251,17 +253,17 @@ Describe 'Write-ABLogEvent' {
         }
 
         It 'Stores supplied optional metadata correctly' {
-            $eventParams.TargetHost = 'server-test.example'
-            $eventParams.Serial = 1001
-            $eventParams.TransportMode = 'Simulated'
+            $testState.EventParams.TargetHost = 'server-test.example'
+            $testState.EventParams.Serial = 1001
+            $testState.EventParams.TransportMode = 'Simulated'
 
-            $null = & $module {
+            $null = & $testState.Module {
                 param($parameters)
 
                 Write-ABLogEvent @parameters
-            } $eventParams
+            } $testState.EventParams
 
-            $record = Get-Content -LiteralPath $logFilePath |
+            $record = Get-Content -LiteralPath $testState.LogFilePath |
                 ConvertFrom-Json -ErrorAction Stop
 
             $record.Host |
@@ -275,15 +277,15 @@ Describe 'Write-ABLogEvent' {
         }
 
         It 'Preserves an explicitly supplied serial number of zero' {
-            $eventParams.Serial = 0
+            $testState.EventParams.Serial = 0
 
-            $null = & $module {
+            $null = & $testState.Module {
                 param($parameters)
 
                 Write-ABLogEvent @parameters
-            } $eventParams
+            } $testState.EventParams
 
-            $record = Get-Content -LiteralPath $logFilePath |
+            $record = Get-Content -LiteralPath $testState.LogFilePath |
                 ConvertFrom-Json -ErrorAction Stop
 
             ($null -ne $record.Serial) |
@@ -300,19 +302,19 @@ Describe 'Write-ABLogEvent' {
             )
 
             foreach ($level in $levels) {
-                $eventParams.Level = $level
+                $testState.EventParams.Level = $level
 
-                $result = & $module {
+                $result = & $testState.Module {
                     param($parameters)
 
                     Write-ABLogEvent @parameters
-                } $eventParams
+                } $testState.EventParams
 
                 $result.Level | Should -Be $level
             }
 
             $records = @(
-                Get-Content -LiteralPath $logFilePath |
+                Get-Content -LiteralPath $testState.LogFilePath |
                     ForEach-Object {
                         $_ | ConvertFrom-Json -ErrorAction Stop
                     }
@@ -326,33 +328,34 @@ Describe 'Write-ABLogEvent' {
         }
 
         It 'Preserves Unicode messages using UTF-8' {
-            $eventParams.Message = 'Test: café, België, sécurité.'
+            # Keep the source ASCII while testing Unicode at runtime.
+            $testState.EventParams.Message = "Test: caf`u{00E9}, Belgi`u{00EB}, s`u{00E9}curit`u{00E9}."
 
-            $null = & $module {
+            $null = & $testState.Module {
                 param($parameters)
 
                 Write-ABLogEvent @parameters
-            } $eventParams
+            } $testState.EventParams
 
-            $record = Get-Content -LiteralPath $logFilePath `
+            $record = Get-Content -LiteralPath $testState.LogFilePath `
                 -Encoding utf8 |
                 ConvertFrom-Json -ErrorAction Stop
 
             $record.Message |
-                Should -BeExactly $eventParams.Message
+                Should -BeExactly $testState.EventParams.Message
         }
 
         It 'Escapes newlines without creating extra JSON lines' {
-            $eventParams.Message = "First line`nSecond line"
+            $testState.EventParams.Message = "First line`nSecond line"
 
-            $null = & $module {
+            $null = & $testState.Module {
                 param($parameters)
 
                 Write-ABLogEvent @parameters
-            } $eventParams
+            } $testState.EventParams
 
             $lines = @(
-                Get-Content -LiteralPath $logFilePath
+                Get-Content -LiteralPath $testState.LogFilePath
             )
 
             $lines.Count | Should -Be 1
@@ -361,7 +364,7 @@ Describe 'Write-ABLogEvent' {
                 ConvertFrom-Json -ErrorAction Stop
 
             $record.Message |
-                Should -BeExactly $eventParams.Message
+                Should -BeExactly $testState.EventParams.Message
         }
     }
 
@@ -374,17 +377,17 @@ Describe 'Write-ABLogEvent' {
         It 'Creates Unix log files with permissions 0600' `
             -Skip:($IsWindows) {
 
-            $null = & $module {
+            $null = & $testState.Module {
                 param($parameters)
 
                 Write-ABLogEvent @parameters
-            } $eventParams
+            } $testState.EventParams
 
             $requiredMode = [System.IO.UnixFileMode]::UserRead -bor
                 [System.IO.UnixFileMode]::UserWrite
 
             [System.IO.File]::GetUnixFileMode(
-                $logFilePath
+                $testState.LogFilePath
             ) | Should -Be $requiredMode
         }
     }
@@ -396,127 +399,127 @@ Describe 'Write-ABLogEvent' {
     Context 'Input validation' {
 
         It 'Rejects an invalid severity level' {
-            $eventParams.Level = 'InvalidLevel'
+            $testState.EventParams.Level = 'InvalidLevel'
 
             {
-                & $module {
+                & $testState.Module {
                     param($parameters)
 
                     Write-ABLogEvent @parameters
-                } $eventParams
+                } $testState.EventParams
             } | Should -Throw
 
-            Test-Path -LiteralPath $runtimePath |
+            Test-Path -LiteralPath $testState.RuntimePath |
                 Should -BeFalse
         }
 
         It 'Rejects an invalid component' {
-            $eventParams.Component = 'InvalidComponent'
+            $testState.EventParams.Component = 'InvalidComponent'
 
             {
-                & $module {
+                & $testState.Module {
                     param($parameters)
 
                     Write-ABLogEvent @parameters
-                } $eventParams
+                } $testState.EventParams
             } | Should -Throw
 
-            Test-Path -LiteralPath $runtimePath |
+            Test-Path -LiteralPath $testState.RuntimePath |
                 Should -BeFalse
         }
 
         It 'Rejects an invalid operation identifier' {
-            $eventParams.OperationId = 'invalid operation!'
+            $testState.EventParams.OperationId = 'invalid operation!'
 
             {
-                & $module {
+                & $testState.Module {
                     param($parameters)
 
                     Write-ABLogEvent @parameters
-                } $eventParams
+                } $testState.EventParams
             } | Should -Throw
 
-            Test-Path -LiteralPath $runtimePath |
+            Test-Path -LiteralPath $testState.RuntimePath |
                 Should -BeFalse
         }
 
         It 'Rejects an invalid event type' {
-            $eventParams.EventType = 'Invalid Event!'
+            $testState.EventParams.EventType = 'Invalid Event!'
 
             {
-                & $module {
+                & $testState.Module {
                     param($parameters)
 
                     Write-ABLogEvent @parameters
-                } $eventParams
+                } $testState.EventParams
             } | Should -Throw
 
-            Test-Path -LiteralPath $runtimePath |
+            Test-Path -LiteralPath $testState.RuntimePath |
                 Should -BeFalse
         }
 
         It 'Rejects empty and whitespace-only messages' {
             foreach ($invalidMessage in @('', '   ')) {
-                $eventParams.Message = $invalidMessage
+                $testState.EventParams.Message = $invalidMessage
 
                 {
-                    & $module {
+                    & $testState.Module {
                         param($parameters)
 
                         Write-ABLogEvent @parameters
-                    } $eventParams
+                    } $testState.EventParams
                 } | Should -Throw
 
-                Test-Path -LiteralPath $runtimePath |
+                Test-Path -LiteralPath $testState.RuntimePath |
                     Should -BeFalse
             }
         }
 
         It 'Rejects messages longer than 1024 characters' {
-            $eventParams.Message = 'x' * 1025
+            $testState.EventParams.Message = 'x' * 1025
 
             {
-                & $module {
+                & $testState.Module {
                     param($parameters)
 
                     Write-ABLogEvent @parameters
-                } $eventParams
+                } $testState.EventParams
             } | Should -Throw
 
-            Test-Path -LiteralPath $runtimePath |
+            Test-Path -LiteralPath $testState.RuntimePath |
                 Should -BeFalse
         }
 
         It 'Rejects an invalid transport mode' {
-            $eventParams.TransportMode = 'InvalidMode'
+            $testState.EventParams.TransportMode = 'InvalidMode'
 
             {
-                & $module {
+                & $testState.Module {
                     param($parameters)
 
                     Write-ABLogEvent @parameters
-                } $eventParams
+                } $testState.EventParams
             } | Should -Throw
 
-            Test-Path -LiteralPath $runtimePath |
+            Test-Path -LiteralPath $testState.RuntimePath |
                 Should -BeFalse
         }
 
         It 'Rejects common private key markers' {
-            $eventParams.Message = (
+            $testState.EventParams.Message = (
                 '-----BEGIN OPENSSH PRIVATE KEY-----'
             )
 
             {
-                & $module {
+                & $testState.Module {
                     param($parameters)
 
                     Write-ABLogEvent @parameters
-                } $eventParams
+                } $testState.EventParams
             } | Should -Throw `
                 -ExpectedMessage '*prohibited private key material*'
 
-            Test-Path -LiteralPath $runtimePath |
+            Test-Path -LiteralPath $testState.RuntimePath |
                 Should -BeFalse
         }
     }
@@ -528,17 +531,17 @@ Describe 'Write-ABLogEvent' {
     Context 'File system safety' {
 
         BeforeEach {
-            $null = & $module {
+            $null = & $testState.Module {
                 param($path)
 
                 Initialize-ABRuntime -RuntimePath $path
-            } $runtimePath
+            } $testState.RuntimePath
         }
 
         It 'Rejects a symbolic log file without modifying its target' `
             -Skip:($IsWindows) {
 
-            $targetPath = Join-Path -Path $runtimePath `
+            $targetPath = Join-Path -Path $testState.RuntimePath `
                 -ChildPath 'protected-test.txt'
 
             Set-Content -LiteralPath $targetPath `
@@ -550,16 +553,16 @@ Describe 'Write-ABLogEvent' {
                 -Algorithm SHA256
 
             $null = [System.IO.File]::CreateSymbolicLink(
-                $logFilePath,
+                $testState.LogFilePath,
                 $targetPath
             )
 
             {
-                & $module {
+                & $testState.Module {
                     param($parameters)
 
                     Write-ABLogEvent @parameters
-                } $eventParams
+                } $testState.EventParams
             } | Should -Throw `
                 -ExpectedMessage '*must not be a symbolic link*'
 
@@ -574,20 +577,20 @@ Describe 'Write-ABLogEvent' {
         It 'Rejects a dangling symbolic log file' `
             -Skip:($IsWindows) {
 
-            $missingTarget = Join-Path -Path $runtimePath `
+            $missingTarget = Join-Path -Path $testState.RuntimePath `
                 -ChildPath 'missing-target.txt'
 
             $null = [System.IO.File]::CreateSymbolicLink(
-                $logFilePath,
+                $testState.LogFilePath,
                 $missingTarget
             )
 
             {
-                & $module {
+                & $testState.Module {
                     param($parameters)
 
                     Write-ABLogEvent @parameters
-                } $eventParams
+                } $testState.EventParams
             } | Should -Throw `
                 -ExpectedMessage '*must not be a symbolic link*'
 
@@ -595,7 +598,7 @@ Describe 'Write-ABLogEvent' {
                 Should -BeFalse
 
             $linkInfo = [System.IO.FileInfo]::new(
-                $logFilePath
+                $testState.LogFilePath
             )
 
             $linkInfo.LinkTarget |
@@ -604,19 +607,19 @@ Describe 'Write-ABLogEvent' {
 
         It 'Rejects a directory at the log file path' {
             $null = [System.IO.Directory]::CreateDirectory(
-                $logFilePath
+                $testState.LogFilePath
             )
 
             {
-                & $module {
+                & $testState.Module {
                     param($parameters)
 
                     Write-ABLogEvent @parameters
-                } $eventParams
+                } $testState.EventParams
             } | Should -Throw `
                 -ExpectedMessage '*conflicts with a directory*'
 
-            Test-Path -LiteralPath $logFilePath `
+            Test-Path -LiteralPath $testState.LogFilePath `
                 -PathType Container |
                 Should -BeTrue
         }
@@ -624,42 +627,42 @@ Describe 'Write-ABLogEvent' {
         It 'Rejects insecure log permissions without modifying the file' `
             -Skip:($IsWindows) {
 
-            $null = & $module {
+            $null = & $testState.Module {
                 param($parameters)
 
                 Write-ABLogEvent @parameters
-            } $eventParams
+            } $testState.EventParams
 
             # Decimal 420 represents octal permissions 0644.
             $insecureMode = [System.IO.UnixFileMode]420
 
             [System.IO.File]::SetUnixFileMode(
-                $logFilePath,
+                $testState.LogFilePath,
                 $insecureMode
             )
 
             $hashBefore = Get-FileHash `
-                -LiteralPath $logFilePath `
+                -LiteralPath $testState.LogFilePath `
                 -Algorithm SHA256
 
             {
-                & $module {
+                & $testState.Module {
                     param($parameters)
 
                     Write-ABLogEvent @parameters
-                } $eventParams
+                } $testState.EventParams
             } | Should -Throw `
                 -ExpectedMessage '*must have permissions 0600*'
 
             $hashAfter = Get-FileHash `
-                -LiteralPath $logFilePath `
+                -LiteralPath $testState.LogFilePath `
                 -Algorithm SHA256
 
             $hashAfter.Hash |
                 Should -Be $hashBefore.Hash
 
             [System.IO.File]::GetUnixFileMode(
-                $logFilePath
+                $testState.LogFilePath
             ) | Should -Be $insecureMode
         }
     }
@@ -671,23 +674,23 @@ Describe 'Write-ABLogEvent' {
     Context 'Error propagation' {
 
         It 'Surfaces runtime initialization failures' {
-            $missingParent = Join-Path -Path $runtimePath `
+            $missingParent = Join-Path -Path $testState.RuntimePath `
                 -ChildPath 'missing-parent'
 
-            $eventParams.RuntimePath = Join-Path `
+            $testState.EventParams.RuntimePath = Join-Path `
                 -Path $missingParent `
                 -ChildPath 'runtime'
 
             {
-                & $module {
+                & $testState.Module {
                     param($parameters)
 
                     Write-ABLogEvent @parameters
-                } $eventParams
+                } $testState.EventParams
             } | Should -Throw `
                 -ExpectedMessage '*parent directory must already exist*'
 
-            Test-Path -LiteralPath $runtimePath |
+            Test-Path -LiteralPath $testState.RuntimePath |
                 Should -BeFalse
         }
     }

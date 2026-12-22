@@ -2,6 +2,9 @@ Describe 'AccessBroker module loader' {
 
     BeforeAll {
 
+        # Share the imported module across Pester lifecycle blocks.
+        $testState = @{}
+
         # Use an isolated copy to avoid modifying the production module.
         $sourcePath = Join-Path -Path $PSScriptRoot `
             -ChildPath '../../src/AccessBroker/AccessBroker.psm1'
@@ -58,33 +61,39 @@ function Get-ABTestPublic {
             ErrorAction = 'Stop'
         }
 
-        $testModule = Import-Module @importParams
+        $testState.Module = Import-Module @importParams
     }
 
     AfterAll {
-        if ($testModule) {
-            Remove-Module -ModuleInfo $testModule
+
+        if ($testState.Module) {
+
+            Remove-Module -ModuleInfo $testState.Module
         }
     }
 
     Context 'Function loading and visibility' {
 
         It 'Should export the public function' {
-            $testModule.ExportedFunctions.Keys |
+
+            $testState.Module.ExportedFunctions.Keys |
                 Should -Contain 'Get-ABTestPublic'
         }
 
         It 'Should not export the private function' {
-            $testModule.ExportedFunctions.Keys |
+
+            $testState.Module.ExportedFunctions.Keys |
                 Should -Not -Contain 'Get-ABTestPrivate'
         }
 
         It 'Should allow public functions to call private helpers' {
+
             Get-ABTestPublic | Should -Be 'Private helper works'
         }
 
         It 'Should export only the expected public function' {
-            $testModule.ExportedFunctions.Count | Should -Be 1
+
+            $testState.Module.ExportedFunctions.Count | Should -Be 1
         }
     }
 
@@ -110,6 +119,7 @@ function Get-ABTestPublic {
             $restrictedModule = $null
 
             try {
+
                 $importParams = @{
                     Name        = $manifestPath
                     Force       = $true
@@ -122,8 +132,11 @@ function Get-ABTestPublic {
                 $restrictedModule.ExportedFunctions.Count |
                     Should -Be 0
             }
+
             finally {
+
                 if ($restrictedModule) {
+
                     Remove-Module -ModuleInfo $restrictedModule
                 }
             }
