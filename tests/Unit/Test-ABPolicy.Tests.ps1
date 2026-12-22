@@ -57,6 +57,7 @@ BeforeAll {
 
         # Use unique temporary files so tests remain isolated
         # and never modify the repository's example policy.
+
         $fileName = '{0}.psd1' -f [guid]::NewGuid()
 
         $filePath = Join-Path -Path $TestDrive `
@@ -97,6 +98,7 @@ Describe 'Test-ABPolicy' {
                 'New-ABCertificateAuthority'
                 'New-ABCertificate'
                 'Get-ABCertificate'
+                'Test-ABInventory'
             )
 
             $exportedFunctions = @(
@@ -105,6 +107,7 @@ Describe 'Test-ABPolicy' {
 
             # Check both the number and names of exported
             # functions to detect unintended public exports.
+
             $exportedFunctions.Count |
                 Should -Be $expectedFunctions.Count
 

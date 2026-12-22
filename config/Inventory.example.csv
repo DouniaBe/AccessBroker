@@ -1,0 +1,3 @@
+Host,Port,AdminUser,KeyPath,Group
+server-a.example.invalid,22,abadmin,~/.ssh/accessbroker_admin,group-a
+server-b.example.invalid,22,abadmin,~/.ssh/accessbroker_admin,group-b
