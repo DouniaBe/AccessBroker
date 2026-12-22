@@ -1,3 +1,4 @@
+
 Describe 'Get-ABRuntimePaths' {
 
     BeforeAll {
@@ -12,6 +13,46 @@ Describe 'Get-ABRuntimePaths' {
         }
 
         $module = Import-Module @importParams
+
+        function Invoke-TestRuntimePath {
+            [CmdletBinding()]
+            param (
+                [Parameter()]
+                [AllowNull()]
+                [AllowEmptyString()]
+                [string]$RuntimePath
+            )
+
+            # Preserve the distinction between an omitted path
+            # and an explicitly supplied invalid path.
+            $request = @{
+                ErrorAction = 'Stop'
+            }
+
+            if ($PSBoundParameters.ContainsKey('RuntimePath')) {
+                $request.RuntimePath = $RuntimePath
+            }
+
+            # Execute the private function without exporting it.
+            & $module {
+                param($Request)
+
+                Get-ABRuntimePaths @Request
+            } $request
+        }
+
+        function Get-TestStoragePath {
+            [CmdletBinding()]
+            param ()
+
+            $request = @{
+                RuntimePath = Join-Path -Path $TestDrive `
+                    -ChildPath 'storage-structure'
+                ErrorAction = 'Stop'
+            }
+
+            Invoke-TestRuntimePath @request
+        }
     }
 
     AfterAll {
@@ -23,9 +64,7 @@ Describe 'Get-ABRuntimePaths' {
     Context 'Valid runtime paths' {
 
         It 'Returns the default runtime root path' {
-            $paths = & $module {
-                Get-ABRuntimePaths
-            }
+            $paths = Invoke-TestRuntimePath
 
             $expectedPath = Join-Path -Path $HOME `
                 -ChildPath '.accessbroker'
@@ -37,11 +76,12 @@ Describe 'Get-ABRuntimePaths' {
             $runtimePath = Join-Path -Path $TestDrive `
                 -ChildPath 'custom-runtime'
 
-            $paths = & $module {
-                param($path)
+            $request = @{
+                RuntimePath = $runtimePath
+                ErrorAction = 'Stop'
+            }
 
-                Get-ABRuntimePaths -RuntimePath $path
-            } $runtimePath
+            $paths = Invoke-TestRuntimePath @request
 
             $paths.RootPath | Should -Be $runtimePath
         }
@@ -54,11 +94,12 @@ Describe 'Get-ABRuntimePaths' {
                 (Get-Location).Path
             )
 
-            $paths = & $module {
-                param($path)
+            $request = @{
+                RuntimePath = $runtimePath
+                ErrorAction = 'Stop'
+            }
 
-                Get-ABRuntimePaths -RuntimePath $path
-            } $runtimePath
+            $paths = Invoke-TestRuntimePath @request
 
             $paths.RootPath | Should -Be $expectedPath
         }
@@ -66,18 +107,9 @@ Describe 'Get-ABRuntimePaths' {
 
     Context 'Runtime storage structure' {
 
-        BeforeAll {
-            $runtimePath = Join-Path -Path $TestDrive `
-                -ChildPath 'storage-structure'
-
-            $paths = & $module {
-                param($path)
-
-                Get-ABRuntimePaths -RuntimePath $path
-            } $runtimePath
-        }
-
         It 'Returns exactly the expected runtime path properties' {
+            $paths = Get-TestStoragePath
+
             $expectedProperties = @(
                 'RootPath'
                 'CAPath'
@@ -86,6 +118,7 @@ Describe 'Get-ABRuntimePaths' {
                 'CertificatesPath'
                 'RegistryPath'
                 'RegistryFilePath'
+                'RegistryLockPath'
                 'LogsPath'
                 'ConfigPath'
                 'PolicyFilePath'
@@ -98,7 +131,7 @@ Describe 'Get-ABRuntimePaths' {
                 $paths.PSObject.Properties.Name
             )
 
-            $actualProperties.Count | Should -Be 13
+            $actualProperties.Count | Should -Be 14
 
             foreach ($property in $expectedProperties) {
                 $actualProperties | Should -Contain $property
@@ -106,6 +139,10 @@ Describe 'Get-ABRuntimePaths' {
         }
 
         It 'Returns the correct CA directory and key paths' {
+            $paths = Get-TestStoragePath
+
+            $runtimePath = Join-Path $TestDrive 'storage-structure'
+
             $paths.CAPath |
                 Should -Be (Join-Path $runtimePath 'ca')
 
@@ -117,11 +154,19 @@ Describe 'Get-ABRuntimePaths' {
         }
 
         It 'Returns the correct certificates directory path' {
+            $paths = Get-TestStoragePath
+
+            $runtimePath = Join-Path $TestDrive 'storage-structure'
+
             $paths.CertificatesPath |
                 Should -Be (Join-Path $runtimePath 'certificates')
         }
 
         It 'Returns the correct registry directory and file paths' {
+            $paths = Get-TestStoragePath
+
+            $runtimePath = Join-Path $TestDrive 'storage-structure'
+
             $paths.RegistryPath |
                 Should -Be (Join-Path $runtimePath 'registry')
 
@@ -129,12 +174,35 @@ Describe 'Get-ABRuntimePaths' {
                 Should -Be (Join-Path $runtimePath 'registry/certificates.json')
         }
 
+        It 'Returns the correct registry lock file path' {
+            $paths = Get-TestStoragePath
+
+            $runtimePath = Join-Path $TestDrive 'storage-structure'
+
+            $paths.RegistryLockPath |
+                Should -Be (Join-Path $runtimePath 'registry/registry.lock')
+
+            $paths.RegistryLockPath |
+                Should -Not -Be $paths.RegistryFilePath
+
+            Test-Path -LiteralPath $paths.RegistryLockPath |
+                Should -BeFalse
+        }
+
         It 'Returns the correct logs directory path' {
+            $paths = Get-TestStoragePath
+
+            $runtimePath = Join-Path $TestDrive 'storage-structure'
+
             $paths.LogsPath |
                 Should -Be (Join-Path $runtimePath 'logs')
         }
 
         It 'Returns the correct configuration directory and file paths' {
+            $paths = Get-TestStoragePath
+
+            $runtimePath = Join-Path $TestDrive 'storage-structure'
+
             $paths.ConfigPath |
                 Should -Be (Join-Path $runtimePath 'config')
 
@@ -146,6 +214,10 @@ Describe 'Get-ABRuntimePaths' {
         }
 
         It 'Returns the correct SSH directory and known hosts paths' {
+            $paths = Get-TestStoragePath
+
+            $runtimePath = Join-Path $TestDrive 'storage-structure'
+
             $paths.SSHPath |
                 Should -Be (Join-Path $runtimePath 'ssh')
 
@@ -163,11 +235,12 @@ Describe 'Get-ABRuntimePaths' {
             Test-Path -LiteralPath $runtimePath |
                 Should -BeFalse
 
-            $null = & $module {
-                param($path)
+            $request = @{
+                RuntimePath = $runtimePath
+                ErrorAction = 'Stop'
+            }
 
-                Get-ABRuntimePaths -RuntimePath $path
-            } $runtimePath
+            $null = Invoke-TestRuntimePath @request
 
             Test-Path -LiteralPath $runtimePath |
                 Should -BeFalse
@@ -205,17 +278,23 @@ Describe 'Get-ABRuntimePaths' {
 
         It 'Rejects the Environment provider' {
             {
-                & $module {
-                    Get-ABRuntimePaths -RuntimePath 'Env:PATH'
+                $request = @{
+                    RuntimePath = 'Env:PATH'
+                    ErrorAction = 'Stop'
                 }
+
+                Invoke-TestRuntimePath @request
             } | Should -Throw -ExpectedMessage 'RuntimePath must refer to a file system path.'
         }
 
         It 'Rejects the Variable provider' {
             {
-                & $module {
-                    Get-ABRuntimePaths -RuntimePath 'Variable:HOME'
+                $request = @{
+                    RuntimePath = 'Variable:HOME'
+                    ErrorAction = 'Stop'
                 }
+
+                Invoke-TestRuntimePath @request
             } | Should -Throw -ExpectedMessage 'RuntimePath must refer to a file system path.'
         }
     }

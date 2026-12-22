@@ -47,7 +47,6 @@ BeforeAll {
     }
 
     $publicKeyPath = "$privateKeyPath.pub"
-    $secondPublicKeyPath = "$secondKeyPath.pub"
 
     $publicKeyContent = Get-Content `
         -LiteralPath $publicKeyPath -Raw
@@ -66,9 +65,19 @@ BeforeAll {
         throw 'Could not calculate the reference fingerprint.'
     }
 
-    $expectedFingerprint = (
-        $referenceOutput -split '\s+'
-    )[1]
+    # Keep shared fixture data together across Pester test scopes.
+    $testState = @{
+        Module              = $module
+        PrivateKeyPath      = $privateKeyPath
+        PublicKeyPath       = $publicKeyPath
+        SecondPublicKeyPath = "$secondKeyPath.pub"
+        PublicKeyContent    = $publicKeyContent
+        ExpectedFingerprint = ($referenceOutput -split '\s+')[1]
+    }
+
+    if ($null -eq $testState.Module) {
+        throw 'The AccessBroker test module could not be loaded.'
+    }
 
     function Invoke-FingerprintCalculation {
         param (
@@ -76,7 +85,7 @@ BeforeAll {
             [string]$Path
         )
 
-        & $module {
+        & $testState.Module {
             param ($FilePath)
 
             Get-ABPublicKeyFingerprint -PublicKeyPath $FilePath
@@ -84,6 +93,8 @@ BeforeAll {
     }
 
     function New-TestKeyFile {
+        [CmdletBinding(SupportsShouldProcess)]
+        [OutputType([string])]
         param (
             [Parameter(Mandatory)]
             [AllowEmptyString()]
@@ -101,9 +112,11 @@ BeforeAll {
             ErrorAction = 'Stop'
         }
 
-        Set-Content @contentParams
+        if ($PSCmdlet.ShouldProcess($filePath, 'Create test key file')) {
+            Set-Content @contentParams
 
-        return $filePath
+            return $filePath
+        }
     }
 }
 
@@ -111,21 +124,21 @@ Describe 'Get-ABPublicKeyFingerprint' {
     Context 'Valid public keys' {
         It 'calculates the expected OpenSSH SHA256 fingerprint' {
             $result = Invoke-FingerprintCalculation `
-                -Path $publicKeyPath
+                -Path $testState.PublicKeyPath
 
-            $result | Should -BeExactly $expectedFingerprint
+            $result | Should -BeExactly $testState.ExpectedFingerprint
         }
 
         It 'returns a string' {
             $result = Invoke-FingerprintCalculation `
-                -Path $publicKeyPath
+                -Path $testState.PublicKeyPath
 
             $result | Should -BeOfType [string]
         }
 
         It 'returns only a SHA256 fingerprint' {
             $result = Invoke-FingerprintCalculation `
-                -Path $publicKeyPath
+                -Path $testState.PublicKeyPath
 
             $result | Should -Match `
                 '\ASHA256:[A-Za-z0-9+/]{43}\z'
@@ -133,26 +146,26 @@ Describe 'Get-ABPublicKeyFingerprint' {
 
         It 'returns the same fingerprint on repeated calls' {
             $firstResult = Invoke-FingerprintCalculation `
-                -Path $publicKeyPath
+                -Path $testState.PublicKeyPath
 
             $secondResult = Invoke-FingerprintCalculation `
-                -Path $publicKeyPath
+                -Path $testState.PublicKeyPath
 
             $firstResult | Should -BeExactly $secondResult
         }
 
         It 'returns different fingerprints for different keys' {
             $firstResult = Invoke-FingerprintCalculation `
-                -Path $publicKeyPath
+                -Path $testState.PublicKeyPath
 
             $secondResult = Invoke-FingerprintCalculation `
-                -Path $secondPublicKeyPath
+                -Path $testState.SecondPublicKeyPath
 
             $firstResult | Should -Not -BeExactly $secondResult
         }
 
         It 'ignores changes to the public key comment' {
-            $keyParts = $publicKeyContent.Trim() -split '\s+', 3
+            $keyParts = $testState.PublicKeyContent.Trim() -split '\s+', 3
 
             $modifiedContent = '{0} {1} Modified comment' -f (
                 $keyParts[0],
@@ -163,11 +176,11 @@ Describe 'Get-ABPublicKeyFingerprint' {
 
             $result = Invoke-FingerprintCalculation -Path $path
 
-            $result | Should -BeExactly $expectedFingerprint
+            $result | Should -BeExactly $testState.ExpectedFingerprint
         }
 
         It 'accepts a public key without a comment' {
-            $keyParts = $publicKeyContent.Trim() -split '\s+', 3
+            $keyParts = $testState.PublicKeyContent.Trim() -split '\s+', 3
 
             $modifiedContent = '{0} {1}' -f (
                 $keyParts[0],
@@ -178,30 +191,30 @@ Describe 'Get-ABPublicKeyFingerprint' {
 
             $result = Invoke-FingerprintCalculation -Path $path
 
-            $result | Should -BeExactly $expectedFingerprint
+            $result | Should -BeExactly $testState.ExpectedFingerprint
         }
 
         It 'supports paths containing spaces' {
             $path = Join-Path $TestDrive 'public key with spaces.pub'
 
-            Copy-Item -LiteralPath $publicKeyPath `
+            Copy-Item -LiteralPath $testState.PublicKeyPath `
                 -Destination $path
 
             $result = Invoke-FingerprintCalculation -Path $path
 
-            $result | Should -BeExactly $expectedFingerprint
+            $result | Should -BeExactly $testState.ExpectedFingerprint
         }
 
         It 'does not modify the public key file' {
             $beforeHash = (
-                Get-FileHash -LiteralPath $publicKeyPath
+                Get-FileHash -LiteralPath $testState.PublicKeyPath
             ).Hash
 
             $null = Invoke-FingerprintCalculation `
-                -Path $publicKeyPath
+                -Path $testState.PublicKeyPath
 
             $afterHash = (
-                Get-FileHash -LiteralPath $publicKeyPath
+                Get-FileHash -LiteralPath $testState.PublicKeyPath
             ).Hash
 
             $afterHash | Should -BeExactly $beforeHash
@@ -245,14 +258,14 @@ Describe 'Get-ABPublicKeyFingerprint' {
 
         It 'rejects a private key' {
             {
-                Invoke-FingerprintCalculation -Path $privateKeyPath
+                Invoke-FingerprintCalculation -Path $testState.PrivateKeyPath
             } | Should -Throw `
                 -ExpectedMessage '*single supported OpenSSH public key*'
         }
 
         It 'rejects multiple public keys in one file' {
-            $content = $publicKeyContent.Trim() + "`n" +
-                $publicKeyContent.Trim()
+            $content = $testState.PublicKeyContent.Trim() + "`n" +
+                $testState.PublicKeyContent.Trim()
 
             $path = New-TestKeyFile -Content $content
 
@@ -261,7 +274,7 @@ Describe 'Get-ABPublicKeyFingerprint' {
         }
 
         It 'rejects a certificate key type' {
-            $content = $publicKeyContent.Replace(
+            $content = $testState.PublicKeyContent.Replace(
                 'ssh-ed25519 ',
                 'ssh-ed25519-cert-v01@openssh.com '
             )
@@ -281,7 +294,7 @@ Describe 'Get-ABPublicKeyFingerprint' {
         }
 
         It 'rejects an unsupported key type' {
-            $content = $publicKeyContent.Replace(
+            $content = $testState.PublicKeyContent.Replace(
                 'ssh-ed25519 ',
                 'unsupported-key-type '
             )

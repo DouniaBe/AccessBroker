@@ -18,6 +18,14 @@ BeforeAll {
 
     $exampleContent = Get-Content -LiteralPath $examplePath -Raw
 
+    function Get-TestExamplePolicyContent {
+        [CmdletBinding()]
+        [OutputType([string])]
+        param ()
+
+        return $exampleContent
+    }
+
     function Invoke-PolicyImport {
         param (
             [Parameter(Mandatory)]
@@ -34,6 +42,8 @@ BeforeAll {
     }
 
     function New-TestPolicyFile {
+        [CmdletBinding(SupportsShouldProcess)]
+        [OutputType([string])]
         param (
             [Parameter(Mandatory)]
             [AllowEmptyString()]
@@ -52,9 +62,16 @@ BeforeAll {
             ErrorAction = 'Stop'
         }
 
-        Set-Content @contentParams
+        if (
+            $PSCmdlet.ShouldProcess(
+                $filePath,
+                'Write test policy fixture'
+            )
+        ) {
+            Set-Content @contentParams
 
-        return $filePath
+            return $filePath
+        }
     }
 }
 
@@ -96,12 +113,12 @@ Describe 'Import-ABPolicy' {
         }
 
         It 'allows multiple accounts in the same server group' {
-            $content = $exampleContent.Replace(
+            $content = (Get-TestExamplePolicyContent).Replace(
                 "accessuser = @('team-a')",
                 "accessuser = @('team-a'); anotheruser = @('team-a')"
             )
 
-            $path = New-TestPolicyFile -Content $content
+            $path = New-TestPolicyFile -Confirm:$false -Content $content
             $result = Invoke-PolicyImport -Path $path
 
             $result.ServerGroups['group-a'].Accounts.Count |
@@ -120,7 +137,7 @@ Describe 'Import-ABPolicy' {
         It 'rejects an incorrect file extension' {
             $path = Join-Path $TestDrive 'policy.txt'
 
-            Set-Content -LiteralPath $path -Value $exampleContent
+            Set-Content -LiteralPath $path -Value (Get-TestExamplePolicyContent)
 
             { Invoke-PolicyImport -Path $path } |
                 Should -Throw -ExpectedMessage '*extension*'
@@ -136,14 +153,14 @@ Describe 'Import-ABPolicy' {
         }
 
         It 'rejects an empty policy file' {
-            $path = New-TestPolicyFile -Content ''
+            $path = New-TestPolicyFile -Confirm:$false -Content ''
 
             { Invoke-PolicyImport -Path $path } |
                 Should -Throw
         }
 
         It 'rejects invalid PSD1 syntax' {
-            $path = New-TestPolicyFile -Content '@{'
+            $path = New-TestPolicyFile -Confirm:$false -Content '@{'
 
             { Invoke-PolicyImport -Path $path } |
                 Should -Throw
@@ -152,7 +169,7 @@ Describe 'Import-ABPolicy' {
         It 'rejects executable expressions in a data file' {
             # Verify that policy files are treated as data
             # rather than executable PowerShell scripts.
-            $path = New-TestPolicyFile -Content '@{ SchemaVersion = (Get-Date) }'
+            $path = New-TestPolicyFile -Confirm:$false -Content '@{ SchemaVersion = (Get-Date) }'
 
             { Invoke-PolicyImport -Path $path } |
                 Should -Throw
@@ -161,36 +178,36 @@ Describe 'Import-ABPolicy' {
 
     Context 'Schema validation' {
         It 'rejects an unsupported schema version' {
-            $content = $exampleContent.Replace(
+            $content = (Get-TestExamplePolicyContent).Replace(
                 'SchemaVersion = 1',
                 'SchemaVersion = 2'
             )
 
-            $path = New-TestPolicyFile -Content $content
+            $path = New-TestPolicyFile -Confirm:$false -Content $content
 
             { Invoke-PolicyImport -Path $path } |
                 Should -Throw -ExpectedMessage '*schema version*'
         }
 
         It 'rejects a missing schema version' {
-            $content = $exampleContent.Replace(
+            $content = (Get-TestExamplePolicyContent).Replace(
                 'SchemaVersion = 1',
                 ''
             )
 
-            $path = New-TestPolicyFile -Content $content
+            $path = New-TestPolicyFile -Confirm:$false -Content $content
 
             { Invoke-PolicyImport -Path $path } |
                 Should -Throw -ExpectedMessage '*schema version*'
         }
 
         It 'rejects a string schema version' {
-            $content = $exampleContent.Replace(
+            $content = (Get-TestExamplePolicyContent).Replace(
                 'SchemaVersion = 1',
                 "SchemaVersion = '1'"
             )
 
-            $path = New-TestPolicyFile -Content $content
+            $path = New-TestPolicyFile -Confirm:$false -Content $content
 
             { Invoke-PolicyImport -Path $path } |
                 Should -Throw -ExpectedMessage '*schema version*'
@@ -205,7 +222,7 @@ Describe 'Import-ABPolicy' {
 }
 '@
 
-            $path = New-TestPolicyFile -Content $content
+            $path = New-TestPolicyFile -Confirm:$false -Content $content
 
             { Invoke-PolicyImport -Path $path } |
                 Should -Throw -ExpectedMessage '*authorized user*'
@@ -220,7 +237,7 @@ Describe 'Import-ABPolicy' {
 }
 '@
 
-            $path = New-TestPolicyFile -Content $content
+            $path = New-TestPolicyFile -Confirm:$false -Content $content
 
             { Invoke-PolicyImport -Path $path } |
                 Should -Throw -ExpectedMessage '*server group*'
@@ -229,60 +246,60 @@ Describe 'Import-ABPolicy' {
 
     Context 'User and fingerprint validation' {
         It 'rejects an invalid user name' {
-            $content = $exampleContent.Replace(
+            $content = (Get-TestExamplePolicyContent).Replace(
                 'alice = @{',
                 "'invalid user' = @{"
             )
 
-            $path = New-TestPolicyFile -Content $content
+            $path = New-TestPolicyFile -Confirm:$false -Content $content
 
             { Invoke-PolicyImport -Path $path } |
                 Should -Throw -ExpectedMessage '*invalid user name*'
         }
 
         It 'rejects an invalid fingerprint' {
-            $content = $exampleContent.Replace(
+            $content = (Get-TestExamplePolicyContent).Replace(
                 'SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
                 'invalid-fingerprint'
             )
 
-            $path = New-TestPolicyFile -Content $content
+            $path = New-TestPolicyFile -Confirm:$false -Content $content
 
             { Invoke-PolicyImport -Path $path } |
                 Should -Throw -ExpectedMessage '*invalid SHA256 fingerprint*'
         }
 
         It 'rejects an empty fingerprint collection' {
-            $content = $exampleContent.Replace(
+            $content = (Get-TestExamplePolicyContent).Replace(
                 "'SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'",
                 ''
             )
 
-            $path = New-TestPolicyFile -Content $content
+            $path = New-TestPolicyFile -Confirm:$false -Content $content
 
             { Invoke-PolicyImport -Path $path } |
                 Should -Throw -ExpectedMessage '*public key fingerprints*'
         }
 
         It 'rejects a missing fingerprint property' {
-            $content = $exampleContent.Replace(
+            $content = (Get-TestExamplePolicyContent).Replace(
                 'PublicKeyFingerprints',
                 'UnknownProperty'
             )
 
-            $path = New-TestPolicyFile -Content $content
+            $path = New-TestPolicyFile -Confirm:$false -Content $content
 
             { Invoke-PolicyImport -Path $path } |
                 Should -Throw -ExpectedMessage '*public key fingerprints*'
         }
 
         It 'rejects a missing permission collection' {
-            $content = $exampleContent.Replace(
+            $content = (Get-TestExamplePolicyContent).Replace(
                 'Permissions = @(',
                 'UnknownPermissions = @('
             )
 
-            $path = New-TestPolicyFile -Content $content
+            $path = New-TestPolicyFile -Confirm:$false -Content $content
 
             { Invoke-PolicyImport -Path $path } |
                 Should -Throw -ExpectedMessage '*must contain permissions*'
@@ -291,60 +308,60 @@ Describe 'Import-ABPolicy' {
 
     Context 'Permission validation' {
         It 'rejects zero validity' {
-            $content = $exampleContent.Replace(
+            $content = (Get-TestExamplePolicyContent).Replace(
                 'MaxValidityMinutes = 60',
                 'MaxValidityMinutes = 0'
             )
 
-            $path = New-TestPolicyFile -Content $content
+            $path = New-TestPolicyFile -Confirm:$false -Content $content
 
             { Invoke-PolicyImport -Path $path } |
                 Should -Throw -ExpectedMessage '*positive integer validity limit*'
         }
 
         It 'rejects negative validity' {
-            $content = $exampleContent.Replace(
+            $content = (Get-TestExamplePolicyContent).Replace(
                 'MaxValidityMinutes = 60',
                 'MaxValidityMinutes = -60'
             )
 
-            $path = New-TestPolicyFile -Content $content
+            $path = New-TestPolicyFile -Confirm:$false -Content $content
 
             { Invoke-PolicyImport -Path $path } |
                 Should -Throw -ExpectedMessage '*positive integer validity limit*'
         }
 
         It 'rejects fractional validity' {
-            $content = $exampleContent.Replace(
+            $content = (Get-TestExamplePolicyContent).Replace(
                 'MaxValidityMinutes = 60',
                 'MaxValidityMinutes = 60.5'
             )
 
-            $path = New-TestPolicyFile -Content $content
+            $path = New-TestPolicyFile -Confirm:$false -Content $content
 
             { Invoke-PolicyImport -Path $path } |
                 Should -Throw -ExpectedMessage '*positive integer validity limit*'
         }
 
         It 'rejects string validity' {
-            $content = $exampleContent.Replace(
+            $content = (Get-TestExamplePolicyContent).Replace(
                 'MaxValidityMinutes = 60',
                 "MaxValidityMinutes = '60'"
             )
 
-            $path = New-TestPolicyFile -Content $content
+            $path = New-TestPolicyFile -Confirm:$false -Content $content
 
             { Invoke-PolicyImport -Path $path } |
                 Should -Throw -ExpectedMessage '*positive integer validity limit*'
         }
 
         It 'rejects an unknown server group' {
-            $content = $exampleContent.Replace(
+            $content = (Get-TestExamplePolicyContent).Replace(
                 "Group              = 'group-a'",
                 "Group              = 'unknown-group'"
             )
 
-            $path = New-TestPolicyFile -Content $content
+            $path = New-TestPolicyFile -Confirm:$false -Content $content
 
             { Invoke-PolicyImport -Path $path } |
                 Should -Throw -ExpectedMessage '*unknown server group*'
@@ -353,27 +370,27 @@ Describe 'Import-ABPolicy' {
         It 'rejects a permission group with different letter casing' {
             # Regression test: policy validation must use the same
             # case-sensitive group comparison as request authorization.
-            $content = $exampleContent.Replace(
+            $content = (Get-TestExamplePolicyContent).Replace(
                 "Group              = 'group-a'",
                 "Group              = 'Group-A'"
             )
 
             # Ensure the test fixture was actually modified.
-            $content | Should -Not -BeExactly $exampleContent
+            $content | Should -Not -BeExactly (Get-TestExamplePolicyContent)
 
-            $path = New-TestPolicyFile -Content $content
+            $path = New-TestPolicyFile -Confirm:$false -Content $content
 
             { Invoke-PolicyImport -Path $path } |
                 Should -Throw -ExpectedMessage '*unknown server group*'
         }
 
         It 'rejects an unauthorized principal and group combination' {
-            $content = $exampleContent.Replace(
+            $content = (Get-TestExamplePolicyContent).Replace(
                 "Principal          = 'team-a'",
                 "Principal          = 'team-b'"
             )
 
-            $path = New-TestPolicyFile -Content $content
+            $path = New-TestPolicyFile -Confirm:$false -Content $content
 
             { Invoke-PolicyImport -Path $path } |
                 Should -Throw -ExpectedMessage '*principal not allowed*'
@@ -390,14 +407,14 @@ Describe 'Import-ABPolicy' {
 
             $replacement = $original + "`n" + $original
 
-            $content = $exampleContent.Replace(
+            $content = (Get-TestExamplePolicyContent).Replace(
                 $original,
                 $replacement
             )
 
-            $content | Should -Not -Be $exampleContent
+            $content | Should -Not -Be (Get-TestExamplePolicyContent)
 
-            $path = New-TestPolicyFile -Content $content
+            $path = New-TestPolicyFile -Confirm:$false -Content $content
 
             { Invoke-PolicyImport -Path $path } |
                 Should -Throw -ExpectedMessage '*duplicate permission combinations*'
@@ -406,48 +423,48 @@ Describe 'Import-ABPolicy' {
 
     Context 'Server group validation' {
         It 'rejects a missing account mapping' {
-            $content = $exampleContent.Replace(
+            $content = (Get-TestExamplePolicyContent).Replace(
                 'Accounts = @{',
                 'UnknownAccounts = @{'
             )
 
-            $path = New-TestPolicyFile -Content $content
+            $path = New-TestPolicyFile -Confirm:$false -Content $content
 
             { Invoke-PolicyImport -Path $path } |
                 Should -Throw -ExpectedMessage '*account mappings*'
         }
 
         It 'rejects an invalid Linux account name' {
-            $content = $exampleContent.Replace(
+            $content = (Get-TestExamplePolicyContent).Replace(
                 'accessuser =',
                 "'invalid account' ="
             )
 
-            $path = New-TestPolicyFile -Content $content
+            $path = New-TestPolicyFile -Confirm:$false -Content $content
 
             { Invoke-PolicyImport -Path $path } |
                 Should -Throw -ExpectedMessage '*invalid account name*'
         }
 
         It 'rejects an empty principal collection' {
-            $content = $exampleContent.Replace(
+            $content = (Get-TestExamplePolicyContent).Replace(
                 "accessuser = @('team-a')",
                 'accessuser = @()'
             )
 
-            $path = New-TestPolicyFile -Content $content
+            $path = New-TestPolicyFile -Confirm:$false -Content $content
 
             { Invoke-PolicyImport -Path $path } |
                 Should -Throw -ExpectedMessage '*allowed principals*'
         }
 
         It 'rejects an invalid principal name' {
-            $content = $exampleContent.Replace(
+            $content = (Get-TestExamplePolicyContent).Replace(
                 "accessuser = @('team-a')",
                 "accessuser = @('team,a')"
             )
 
-            $path = New-TestPolicyFile -Content $content
+            $path = New-TestPolicyFile -Confirm:$false -Content $content
 
             { Invoke-PolicyImport -Path $path } |
                 Should -Throw -ExpectedMessage '*invalid principal*'
@@ -456,12 +473,12 @@ Describe 'Import-ABPolicy' {
         It 'rejects a principal shared by multiple server groups' {
             # Prevent certificates from unintentionally granting
             # access to multiple server groups through a shared principal.
-            $content = $exampleContent.Replace(
+            $content = (Get-TestExamplePolicyContent).Replace(
                 "accessuser = @('team-b')",
                 "accessuser = @('team-a')"
             )
 
-            $path = New-TestPolicyFile -Content $content
+            $path = New-TestPolicyFile -Confirm:$false -Content $content
 
             { Invoke-PolicyImport -Path $path } |
                 Should -Throw -ExpectedMessage '*shared by multiple server groups*'
