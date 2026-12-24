@@ -93,30 +93,30 @@ Describe 'Test-ABPolicy' {
 
         It 'exports only the implemented public functions' {
 
-            $expectedFunctions = @(
-                'Test-ABPolicy'
-                'New-ABCertificateAuthority'
-                'New-ABCertificate'
-                'Get-ABCertificate'
-                'Test-ABInventory'
-            )
+    $expectedFunctions = @(
+        'Get-ABCertificate'
+        'Invoke-ABDeployment'
+        'New-ABCertificate'
+        'New-ABCertificateAuthority'
+        'Test-ABInventory'
+        'Test-ABPolicy'
+    )
 
-            $exportedFunctions = @(
-                Get-TestExportedFunction
-            )
+    $exportedFunctions = @(
+        Get-TestExportedFunction
+    )
 
-            # Check both the number and names of exported
-            # functions to detect unintended public exports.
+    # Check both the number and names of exported
+    # functions to detect unintended public exports.
+    $exportedFunctions.Count |
+        Should -Be $expectedFunctions.Count
 
-            $exportedFunctions.Count |
-                Should -Be $expectedFunctions.Count
+    foreach ($functionName in $expectedFunctions) {
 
-            foreach ($functionName in $expectedFunctions) {
-
-                $exportedFunctions |
-                    Should -Contain $functionName
-            }
-        }
+        $exportedFunctions |
+            Should -Contain $functionName
+    }
+}
 
         It 'does not export Import-ABPolicy' {
 

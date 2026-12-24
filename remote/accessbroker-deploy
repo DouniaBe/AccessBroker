@@ -1,0 +1,423 @@
+#!/bin/bash
+set -euo pipefail
+
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export LC_ALL=C
+umask 077
+shopt -s nullglob dotglob
+
+managed=/etc/ssh/accessbroker
+config=/etc/ssh/sshd_config.d/60-accessbroker.conf
+state=/etc/ssh/.accessbroker-state
+active=$state/active
+
+expected_config=$'TrustedUserCAKeys /etc/ssh/accessbroker/ca.pub\nAuthorizedPrincipalsFile /etc/ssh/accessbroker/principals/%u'
+identifier='^[A-Za-z0-9][A-Za-z0-9_.-]*$'
+principal_record='^([A-Za-z0-9][A-Za-z0-9_.-]*)[[:blank:]]+([A-Za-z0-9][A-Za-z0-9_.-]*)$'
+ca_record='^ssh-ed25519[[:blank:]]+([A-Za-z0-9+/]+={0,2})([[:blank:]]+.*)?$'
+
+fail() {
+    printf 'AccessBroker: %s\n' "$1" >&2
+    exit 1
+}
+
+present() {
+    [[ -e "$1" || -L "$1" ]]
+}
+
+secure_dir() {
+    [[ -d "$1" && ! -L "$1" ]] || fail 'Unsafe directory.'
+    [[ $(stat -c '%u:%g' -- "$1") == '0:0' ]] || fail 'Unsafe directory ownership.'
+    local mode
+    mode=$(stat -c '%a' -- "$1")
+    (( (8#$mode & 0022) == 0 )) || fail 'Unsafe directory permissions.'
+}
+
+secure_file() {
+    [[ -f "$1" && ! -L "$1" ]] || fail 'Unsafe managed file.'
+    [[ $(stat -c '%u:%g:%a' -- "$1") == '0:0:644' ]] || fail 'Unsafe managed file permissions.'
+}
+
+check_layout() {
+    local dir=$1 entry
+    secure_dir "$dir"
+    secure_dir "$dir/principals"
+    [[ $(stat -c '%a' -- "$dir") == 755 ]] || fail 'Unexpected managed directory mode.'
+    [[ $(stat -c '%a' -- "$dir/principals") == 755 ]] || fail 'Unexpected principals directory mode.'
+    secure_file "$dir/ca.pub"
+
+    for entry in "$dir"/*; do
+        [[ "$entry" == "$dir/ca.pub" || "$entry" == "$dir/principals" ]] || fail 'Unexpected managed entry.'
+    done
+
+    for entry in "$dir/principals"/*; do
+        [[ ${entry##*/} =~ $identifier ]] || fail 'Unexpected principal filename.'
+        secure_file "$entry"
+    done
+}
+
+check_config() {
+    secure_file "$config"
+    local settings
+
+    settings=$(awk '/^[[:space:]]*#/ {next} NF {if (NF != 2) exit 1; print $1 " " $2}' "$config")
+
+    [[ "$settings" == "$expected_config" ]] || fail 'Existing drop-in contains unsupported settings.'
+}
+
+check_effective() {
+    local expected_ca=$1 expected_principals=$2 effective
+
+    /usr/sbin/sshd -t
+    effective=$(/usr/sbin/sshd -T)
+
+    grep -Fxq 'pubkeyauthentication yes' <<< "$effective" || fail 'Public-key authentication is disabled.'
+    grep -Fxq "trustedusercakeys $expected_ca" <<< "$effective" || fail 'Unexpected effective CA setting.'
+    grep -Fxq "authorizedprincipalsfile $expected_principals" <<< "$effective" || fail 'Unexpected effective principals setting.'
+    grep -Fxq 'authorizedprincipalscommand none' <<< "$effective" || fail 'External principals command is unsupported.'
+}
+
+read_staged() {
+    local input=$1 output=$2
+
+    # Read as the non-root deployment account, not as root.
+    timeout 15 runuser -u "$operator" -- /bin/bash -c '
+        [[ -f "$1" && ! -L "$1" ]] || exit 1
+        exec /usr/bin/head -c 65537 -- "$1"
+    ' bash "$input" > "$output" || fail 'Cannot read staged input.'
+
+    local size
+    size=$(stat -c '%s' -- "$output")
+    (( size > 0 && size <= 65536 )) || fail 'Invalid staged input size.'
+}
+
+verify_baseline() {
+    if [[ $(cat "$active/existed") == yes ]]; then
+
+        check_layout "$managed"
+        check_config
+
+        diff -qr --no-dereference "$managed" "$active/backup-managed" >/dev/null || fail 'Managed files changed after backup.'
+
+        cmp -s "$config" "$active/backup-config" || fail 'The drop-in changed after backup.'
+    else
+        if present "$managed" || present "$config"; then
+            fail 'Unexpected managed paths.'
+        fi
+    fi
+}
+
+prepare() {
+    if present "$active"; then
+        fail 'An unfinished deployment exists.'
+    fi
+
+    systemctl is-active --quiet "$service" || fail 'SSH service is not active.'
+
+    operator=${SUDO_USER:-}
+
+    [[ "$operator" =~ $identifier && "$operator" != root ]] || fail 'A non-root sudo caller is required.'
+
+    local home operator_uid
+    home=$(getent passwd "$operator" | cut -d: -f6)
+    operator_uid=$(id -u "$operator")
+
+    [[ "$home" == /* && "$operator_uid" != 0 ]] || fail 'Invalid deployment account.'
+
+    temp=$(mktemp -d "$state/prepare.XXXXXXXX")
+
+    trap 'if [[ -n ${temp:-} ]]; then rm -rf -- "$temp"; fi' EXIT
+
+    mkdir -m 755 "$temp/candidate" "$temp/candidate/principals"
+
+    read_staged "$home/accessbroker-stage-$id.pub" "$temp/ca-input"
+    read_staged "$home/accessbroker-stage-$id.principals" "$temp/principals-input"
+
+    local -a ca_lines
+
+    mapfile -t ca_lines < "$temp/ca-input"
+
+    [[ ${#ca_lines[@]} -eq 1 ]] || fail 'Expected one CA public key.'
+    [[ ${ca_lines[0]} =~ $ca_record ]] || fail 'Expected an ED25519 CA public key.'
+
+    printf 'ssh-ed25519 %s\n' "${BASH_REMATCH[1]}" > "$temp/candidate/ca.pub"
+
+    chmod 644 "$temp/candidate/ca.pub"
+
+    /usr/bin/ssh-keygen -l -f "$temp/candidate/ca.pub" >/dev/null || fail 'Invalid CA public key.'
+
+    local line account principal uid groups
+
+    while IFS= read -r line || [[ -n "$line" ]]; do
+
+        [[ "$line" =~ $principal_record ]] || fail 'Invalid account/principal record.'
+
+        account=${BASH_REMATCH[1]}
+        principal=${BASH_REMATCH[2]}
+
+        uid=$(id -u "$account") || fail 'Target account does not exist.'
+
+        [[ "$uid" != 0 && "$uid" != "$operator_uid" ]] || fail 'Privileged target account is not allowed.'
+
+        groups=$(id -nG "$account")
+
+        [[ " $groups " != *' sudo '* && " $groups " != *' wheel '* ]] || fail 'Administrative target account is not allowed.'
+
+        printf '%s\n' "$principal" >> "$temp/candidate/principals/$account"
+
+        chmod 644 "$temp/candidate/principals/$account"
+
+    done < "$temp/principals-input"
+
+    local -a principal_files
+
+    principal_files=("$temp/candidate/principals"/*)
+
+    (( ${#principal_files[@]} > 0 )) || fail 'No principal mappings.'
+
+    check_layout "$temp/candidate"
+
+    printf '%s\n' "$expected_config" > "$temp/candidate-config"
+
+    chmod 644 "$temp/candidate-config"
+
+    if present "$managed" || present "$config"; then
+
+        check_layout "$managed"
+        check_config
+
+        check_effective "$managed/ca.pub" "$managed/principals/%u"
+
+        cp -a -- "$managed" "$temp/backup-managed"
+        cp -a -- "$config" "$temp/backup-config"
+
+        check_layout "$temp/backup-managed"
+        secure_file "$temp/backup-config"
+
+        diff -qr --no-dereference "$managed" "$temp/backup-managed" >/dev/null || fail 'Managed backup verification failed.'
+
+        cmp -s "$config" "$temp/backup-config" || fail 'Config backup verification failed.'
+
+        printf 'yes\n' > "$temp/existed"
+    else
+        check_effective none none
+
+        printf 'no\n' > "$temp/existed"
+    fi
+
+    rm -- "$temp/ca-input" "$temp/principals-input"
+
+    printf '%s\n' "$id" > "$temp/id"
+    printf 'prepared\n' > "$temp/phase"
+
+    mv -T -- "$temp" "$active"
+
+    temp=''
+
+    printf 'AB_PREPARED\n'
+}
+
+apply() {
+    [[ $(cat "$active/phase") == prepared ]] || fail 'Deployment is not prepared.'
+
+    verify_baseline
+
+    printf 'applying\n' > "$active/phase"
+
+    if [[ $(cat "$active/existed") == yes ]]; then
+        mv -T -- "$managed" "$active/original-managed"
+    fi
+
+    mv -T -- "$active/candidate" "$managed"
+
+    if [[ $(cat "$active/existed") == no ]]; then
+        mv -T -- "$active/candidate-config" "$config"
+    fi
+
+    if command -v getenforce >/dev/null && [[ $(getenforce) != Disabled ]]; then
+
+        restorecon -RF -- "$managed"
+
+        if [[ $(cat "$active/existed") == no ]]; then
+            restorecon -- "$config"
+        fi
+    fi
+
+    check_effective "$managed/ca.pub" "$managed/principals/%u"
+
+    printf 'AB_CONFIGURATION_VALIDATED\n'
+
+    systemctl reload "$service"
+
+    systemctl is-active --quiet "$service" || fail 'SSH service is not active after reload.'
+
+    printf 'applied\n' > "$active/phase"
+    printf 'AB_RELOAD_SUCCEEDED\n'
+}
+
+archive() {
+    local destination="$state/$id-$1"
+
+    if present "$destination"; then
+        fail 'Deployment archive already exists.'
+    fi
+
+    mv -T -- "$active" "$destination"
+}
+
+rollback() {
+    local phase
+    phase=$(cat "$active/phase")
+
+    if [[ "$phase" != prepared ]]; then
+
+        [[ "$phase" == applying || "$phase" == applied ]] || fail 'Unsupported transaction phase.'
+
+        if [[ $(cat "$active/existed") == yes ]]; then
+
+            if present "$active/original-managed"; then
+
+                if present "$managed"; then
+
+                    if present "$active/failed-managed"; then
+                        fail 'Conflicting recovery data.'
+                    fi
+
+                    mv -T -- "$managed" "$active/failed-managed"
+                fi
+
+                mv -T -- "$active/original-managed" "$managed"
+            fi
+        else
+            if present "$managed"; then
+
+                if present "$active/candidate" || present "$active/failed-managed"; then
+                    fail 'Conflicting managed data.'
+                fi
+
+                mv -T -- "$managed" "$active/failed-managed"
+            fi
+
+            if present "$config"; then
+
+                if present "$active/candidate-config" || present "$active/failed-config"; then
+                    fail 'Conflicting configuration data.'
+                fi
+
+                check_config
+
+                mv -T -- "$config" "$active/failed-config"
+            fi
+        fi
+
+        verify_baseline
+
+        if [[ $(cat "$active/existed") == yes ]]; then
+            check_effective "$managed/ca.pub" "$managed/principals/%u"
+        else
+            check_effective none none
+        fi
+
+        systemctl reload "$service"
+
+        systemctl is-active --quiet "$service" || fail 'SSH service is not active after rollback.'
+    else
+        verify_baseline
+    fi
+
+    archive rolledback
+
+    printf 'AB_ROLLBACK_SUCCEEDED\n'
+}
+
+[[ $# -ge 1 ]] || fail 'An action is required.'
+
+action=$1
+
+case "$action" in
+    validate)
+        [[ $# -eq 1 ]] || fail 'Invalid argument count.'
+        ;;
+    prepare|apply|rollback|complete)
+        [[ $# -eq 2 && "$2" =~ ^[a-f0-9]{32}$ ]] || fail 'Invalid deployment identifier.'
+        id=$2
+        ;;
+    *)
+        fail 'Unsupported action.'
+        ;;
+esac
+
+(( EUID == 0 )) || fail 'Root privileges are required.'
+
+if [[ "$action" == validate ]]; then
+
+    /usr/sbin/sshd -t
+
+    printf 'SSH configuration is valid.\n'
+
+    exit 0
+fi
+
+source /etc/os-release
+
+case "$ID" in
+    ubuntu)
+        service=ssh.service
+        ;;
+    almalinux)
+        service=sshd.service
+        ;;
+    *)
+        fail 'Unsupported Linux distribution.'
+        ;;
+esac
+
+secure_dir /etc/ssh
+secure_dir /etc/ssh/sshd_config.d
+
+if ! present "$state"; then
+    mkdir -m 700 -- "$state"
+fi
+
+secure_dir "$state"
+
+[[ $(stat -c '%a' -- "$state") == 700 ]] || fail 'Unsafe transaction state mode.'
+
+exec 9>"$state/lock"
+
+flock -n 9 || fail 'Another deployment operation is running.'
+
+if [[ "$action" == prepare ]]; then
+
+    if present "$state/$id-completed" || present "$state/$id-rolledback"; then
+        fail 'Deployment identifier was already used.'
+    fi
+
+    prepare
+else
+    secure_dir "$active"
+
+    [[ $(cat "$active/id") == "$id" ]] || fail 'Transaction identifier mismatch.'
+
+    case "$action" in
+        apply)
+            apply
+            ;;
+        rollback)
+            rollback
+            ;;
+        complete)
+            [[ $(cat "$active/phase") == applied ]] || fail 'Deployment is not applied.'
+
+            check_layout "$managed"
+            check_config
+            check_effective "$managed/ca.pub" "$managed/principals/%u"
+
+            systemctl is-active --quiet "$service" || fail 'SSH service is not active.'
+
+            archive completed
+
+            printf 'AB_COMPLETED\n'
+            ;;
+    esac
+fi

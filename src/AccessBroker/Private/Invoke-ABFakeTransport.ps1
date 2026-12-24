@@ -37,7 +37,8 @@ function Invoke-ABFakeTransport {
     .PARAMETER Scenario
         The predefined transport behavior to simulate.
 
-        SudoPolicyTooBroad is supported only by GetSudoPolicy.
+        SudoPolicyTooBroad and DeploymentSudoPolicy are
+        supported only by GetSudoPolicy.
 
         SudoProbeAllowed is supported only by the two sudo
         rejection probes.
@@ -62,6 +63,17 @@ function Invoke-ABFakeTransport {
         to the administrative user's home directory.
         Required only for CopyFile.
 
+    .PARAMETER CertificatePath
+        Path to the ED25519 validation certificate.
+        For TestCertificateLogin, the supplied server object
+        identifies the validation account and its private key.
+    .PARAMETER ControlPath
+        Path to the dedicated administrative recovery socket.
+        When supplied, normal remote actions must reuse the
+        existing connection without opening a new connection.
+    .PARAMETER DeploymentId
+        Unique deployment identifier containing 32 lowercase
+        hexadecimal characters. Required for deployment actions.
     .OUTPUTS
         System.Management.Automation.PSCustomObject
 
@@ -131,7 +143,16 @@ function Invoke-ABFakeTransport {
             'GetSudoPolicy',
             'ValidateSudo',
             'ProbeSudoDenied',
-            'ProbeSudoInvalidArguments'
+            'ProbeSudoInvalidArguments',
+            'PrepareDeployment',
+            'ApplyDeployment',
+            'RollbackDeployment',
+            'CompleteDeployment',
+            'StartRecoveryConnection',
+            'CheckRecoveryConnection',
+            'CloseRecoveryConnection',
+            'TestCertificateLogin',
+            'RemoveDeploymentFiles'
         )]
         [string]$Action,
 
@@ -145,6 +166,7 @@ function Invoke-ABFakeTransport {
             'RemoteCommandFailure',
             'Timeout',
             'SudoPolicyTooBroad',
+            'DeploymentSudoPolicy',
             'SudoProbeAllowed'
         )]
         [string]$Scenario = 'Success',
@@ -167,8 +189,74 @@ function Invoke-ABFakeTransport {
 
         [Parameter()]
         [ValidateNotNullOrEmpty()]
-        [string]$RemotePath
+        [string]$RemotePath,
+
+        [Parameter()]
+        [ValidateNotNullOrEmpty()]
+        [string]$DeploymentId,
+
+        [Parameter()]
+        [ValidateNotNullOrEmpty()]
+        [string]$ControlPath,
+
+        [Parameter()]
+        [ValidateNotNullOrEmpty()]
+        [string]$CertificatePath
     )
+
+    $recoveryActions = @(
+        'StartRecoveryConnection'
+        'CheckRecoveryConnection'
+        'CloseRecoveryConnection'
+    )
+
+    if (
+        $Action -in $recoveryActions -and
+        -not $PSBoundParameters.ContainsKey('ControlPath')
+    ) {
+        throw 'ControlPath is required for recovery actions.'
+    }
+
+    if (
+        $PSBoundParameters.ContainsKey('ControlPath') -and
+        $ControlPath -cnotmatch '\A/tmp/ab-[a-f0-9]{32}/control\z'
+    ) {
+        throw 'ControlPath must refer to a dedicated recovery socket.'
+    }
+
+    if ($Action -eq 'TestCertificateLogin') {
+
+        if (
+            [string]::IsNullOrWhiteSpace($CertificatePath) -or
+            -not [System.IO.Path]::IsPathFullyQualified($CertificatePath) -or
+            $CertificatePath -cmatch '["\\%$\p{Cc}]'
+        ) {
+            throw 'CertificatePath must refer to an absolute, supported certificate path.'
+        }
+
+        if ($PSBoundParameters.ContainsKey('ControlPath')) {
+            throw 'ControlPath is not allowed for certificate authentication.'
+        }
+    }
+    elseif ($PSBoundParameters.ContainsKey('CertificatePath')) {
+        throw 'CertificatePath is only supported by TestCertificateLogin.'
+    }
+
+    # Validate the identifier before any deployment operation.
+    if ($Action -in @(
+        'PrepareDeployment'
+        'ApplyDeployment'
+        'RollbackDeployment'
+        'CompleteDeployment'
+        'RemoveDeploymentFiles'
+    )) {
+        if ($DeploymentId -cnotmatch '\A[a-f0-9]{32}\z') {
+            throw 'DeploymentId must contain 32 lowercase hexadecimal characters.'
+        }
+    }
+    elseif ($PSBoundParameters.ContainsKey('DeploymentId')) {
+        throw 'DeploymentId is only supported by deployment actions.'
+    }
 
     #region Validate server information
 
@@ -207,10 +295,10 @@ function Invoke-ABFakeTransport {
     #region Validate scenario compatibility
 
     if (
-        $Scenario -eq 'SudoPolicyTooBroad' -and
+        $Scenario -in @('SudoPolicyTooBroad', 'DeploymentSudoPolicy') -and
         $Action -ne 'GetSudoPolicy'
     ) {
-        throw 'SudoPolicyTooBroad is only supported by GetSudoPolicy.'
+        throw "$Scenario is only supported by GetSudoPolicy."
     }
 
     if (
@@ -250,7 +338,7 @@ function Invoke-ABFakeTransport {
     #region Simulate transport scenario
 
     switch ($Scenario) {
-        'Success' {
+        { $_ -in @('Success', 'DeploymentSudoPolicy') } {
             $result.Success = $true
             $result.ExitCode = 0
             $result.DurationMs = 25
@@ -315,6 +403,38 @@ VERSION_ID="9"
                     )
                 }
 
+                'StartRecoveryConnection' {
+                    $result.StandardOutput = 'AB_RECOVERY_STARTED'
+                }
+                'CheckRecoveryConnection' {
+                    $result.StandardOutput = 'AB_RECOVERY_READY'
+                }
+                'CloseRecoveryConnection' {
+                    $result.StandardOutput = 'AB_RECOVERY_CLOSED'
+                }
+                'TestCertificateLogin' {
+                    $result.StandardOutput = ''
+                }
+                'RemoveDeploymentFiles' {
+                    $result.StandardOutput = ''
+                }
+                'PrepareDeployment' {
+                    $result.StandardOutput = 'AB_PREPARED'
+                }
+                'ApplyDeployment' {
+                    $result.StandardOutput = (
+                        @(
+                            'AB_CONFIGURATION_VALIDATED'
+                            'AB_RELOAD_SUCCEEDED'
+                        ) -join "`n"
+                    )
+                }
+                'RollbackDeployment' {
+                    $result.StandardOutput = 'AB_ROLLBACK_SUCCEEDED'
+                }
+                'CompleteDeployment' {
+                    $result.StandardOutput = 'AB_COMPLETED'
+                }
                 'ProbeSudoDenied' {
                     # Under a correctly restricted policy,
                     # this command must fail.
@@ -443,6 +563,13 @@ VERSION_ID="9"
                 )
             }
         }
+    }
+
+    if ($Scenario -eq 'DeploymentSudoPolicy') {
+        $result.StandardOutput += (
+            "`n" +
+            '    (root) NOPASSWD: /usr/local/sbin/accessbroker-deploy ^(prepare|apply|rollback|complete) [a-f0-9]{32}$'
+        )
     }
 
     # A connection timeout is represented by the overall timeout

@@ -2,46 +2,43 @@
 
 ## Overview
 
-AccessBroker is a PowerShell module designed to automate temporary
-SSH access to Linux servers using short-lived OpenSSH certificates.
+AccessBroker is a PowerShell-based infrastructure automation tool
+for managing temporary SSH access to Linux servers using short-lived
+SSH certificates.
 
-The project reduces the administrative overhead and security risks
-associated with managing permanent SSH keys across multiple servers.
+The project reduces the risks and administrative overhead associated
+with permanent SSH keys.
 
-AccessBroker uses a central SSH Certificate Authority, policy-based
-authorization, a certificate registry and a CSV-based server inventory.
+## Implemented functionality
 
-## Implementation status
-
-The following components have been implemented:
-
-- Protected runtime storage.
+- Protected runtime storage and structured logging.
 - SSH Certificate Authority management.
-- Access policy validation.
 - Policy-based SSH certificate issuance.
-- Certificate registration and status tracking.
+- Certificate registry and validity tracking.
 - CSV-based server inventory validation.
-- Native process execution.
 - Real OpenSSH and simulated transport adapters.
 - Verified SSH host key registration.
-- Linux platform detection.
-- Secure SCP file transfer.
-- Non-interactive sudo permission validation.
-- Pester unit tests.
+- Linux platform detection and secure file transfer.
+- Restricted non-interactive sudo validation.
+- Automated SSH trust and principal configuration deployment.
+- Configuration backup, validation and service reload.
+- Certificate login and administrative connection verification.
+- Automatic rollback when deployment validation fails.
+- Per-target results and failure isolation.
+- Deployment logging.
+- Automated Pester tests.
 
-The following MVP components remain under development:
+## Remaining MVP functionality
 
-- Automated SSH trust and principal configuration rollout.
-- Remote configuration backup, validation and recovery.
-- SSH service reload and certificate-based login verification.
 - Parallel deployment with configurable throttling.
-- Complete deployment logging and reporting.
-- Large-scale deployment validation.
+- Scale validation with 50 and 100 simulated servers.
+- Final integrated reporting, documentation and validation.
 
 ## Technologies
 
 - PowerShell 7.4 or later
 - OpenSSH
+- Bash for the restricted Linux deployment helper
 - Ubuntu Server 24.04
 - AlmaLinux 9
 - Pester
@@ -52,17 +49,23 @@ The following MVP components remain under development:
 
 Import the module from the repository root:
 
-    Import-Module ./src/AccessBroker/AccessBroker.psd1 -Force
+```powershell
+Import-Module ./src/AccessBroker/AccessBroker.psd1 -Force
+```
 
-List the available public commands:
+List available commands:
 
-    Get-Command -Module AccessBroker
+```powershell
+Get-Command -Module AccessBroker
+```
 
-Consult the help for an implemented command:
+Consult command documentation:
 
-    Get-Help New-ABCertificate -Full
+```powershell
+Get-Help Invoke-ABDeployment -Full
+```
 
-## Current public commands
+## Public commands
 
 | Command | Purpose |
 |---|---|
@@ -70,7 +73,83 @@ Consult the help for an implemented command:
 | New-ABCertificate | Issues an authorized SSH certificate |
 | Get-ABCertificate | Retrieves certificate registry records |
 | Test-ABPolicy | Validates an access policy |
-| Test-ABInventory | Validates a server inventory |
+| Test-ABInventory | Validates server inventory records |
+| Invoke-ABDeployment | Orchestrates secure server deployment |
+
+## Deployment
+
+Preview a deployment without issuing certificates or modifying
+remote configuration:
+
+```powershell
+Invoke-ABDeployment `
+    -InventoryPath './Inventory.csv' `
+    -PolicyPath './Policy.psd1' `
+    -WhatIf
+```
+
+Run a simulated deployment:
+
+```powershell
+$results = Invoke-ABDeployment `
+    -InventoryPath './Inventory.simulated.csv' `
+    -PolicyPath './Policy.psd1' `
+    -TransportMode Simulated
+
+$results | Group-Object Status
+```
+
+Simulated execution does not contact real servers or issue
+operational certificates.
+
+### Real deployment prerequisites
+
+- Authorized administrative SSH access.
+- Independently verified SSH host keys.
+- An initialized AccessBroker Certificate Authority.
+- Existing authorized Linux validation accounts.
+- A valid policy and inventory stored outside the repository.
+- An authorized validation identity and corresponding private key.
+- The restricted deployment helper installed on each target.
+- Appropriate non-interactive sudo permissions.
+
+The helper is provided in `remote/accessbroker-deploy`.
+
+An authorized administrator must install it as a root-owned
+executable at `/usr/local/sbin/accessbroker-deploy`, with
+permissions `0755`, after reviewing and backing up any existing
+installation.
+
+The required sudo permissions are restricted to the helper's
+supported actions. Replace `OPERATOR` with the authorized
+administrative account during server provisioning.
+
+```text
+OPERATOR ALL=(root) NOPASSWD: /usr/local/sbin/accessbroker-deploy validate
+OPERATOR ALL=(root) NOPASSWD: /usr/local/sbin/accessbroker-deploy ^(prepare|apply|rollback|complete) [a-f0-9]{32}$
+```
+
+These rules require sudo support for regular-expression argument
+matching. Validate sudoers configuration using `visudo` before
+installation. Do not grant unrestricted passwordless sudo.
+
+Preserve administrative recovery access during provisioning.
+On SELinux-enabled systems, restore the appropriate file contexts.
+
+### Deployment workflow
+
+1. Validate policy and inventory.
+2. Prepare authorized validation certificates.
+3. Establish an administrative recovery connection.
+4. Transfer deployment data and create a backup.
+5. Apply and validate SSH configuration.
+6. Reload the appropriate SSH service.
+7. Verify certificate login and independent administrative access.
+8. Complete deployment or attempt rollback.
+9. Record the outcome and release resources.
+
+The current implementation processes servers sequentially.
+Parallel execution is planned for the next implementation phase.
 
 ## Project structure
 
@@ -78,43 +157,53 @@ Consult the help for an implemented command:
 |---|---|
 | src/ | PowerShell module and implementation |
 | config/ | Example policies and server inventories |
+| remote/ | Restricted Linux deployment helper |
 | tests/Unit/ | Pester unit tests |
-| tests/Helpers/ | Shared test helper functions |
-| tests/Integration/ | Integration test directory |
+| tests/Helpers/ | Shared test helpers |
 | docs/ | Technical documentation |
-| examples/ | Usage examples |
-| evidence/ | Sanitized testing and validation evidence |
 
 ## Testing
 
-Run the unit tests from the repository root:
+Run all unit tests:
 
-    Invoke-Pester -Path ./tests/Unit -Output Normal
+```powershell
+Invoke-Pester -Path ./tests/Unit -Output Normal
+```
 
-The Phase 6 baseline contains 1,869 passing Pester unit tests.
+Phase 7 validation:
 
-Real SSH transport and preflight checks have also been performed
-on Ubuntu Server and AlmaLinux.
+- 1,946 passing Pester unit tests across 41 test files.
+- Successful real deployment on Ubuntu Server and AlmaLinux.
+- Successful controlled rollback tests on Ubuntu Server and AlmaLinux.
+- Successful public deployment of both servers using a CSV inventory.
+- Successful certificate login and group access isolation checks.
+- Successful deployment result logging.
 
-Successful preflight tests do not imply that the complete automated
-deployment workflow has been implemented or validated.
+Real integration checks were executed manually.
+Parallel performance and larger simulated deployments remain
+to be validated.
 
 ## Security considerations
 
-- Private keys and passphrases must never be committed.
-- Real infrastructure details must remain outside the repository.
-- SSH host keys must be verified before trust is established.
-- Remote operations require explicitly authorized administrative access.
-- Temporary certificate validity does not terminate existing SSH sessions.
-- Mocked transport tests do not replace real integration validation.
+- Never commit private keys, passphrases or real infrastructure details.
+- Store operational configuration and logs outside the repository.
+- Verify SSH host keys before establishing trust.
+- Use explicitly authorized administrative access.
+- Preserve existing administrative authentication.
+- Verify certificate login rather than relying only on SSH exit codes.
+- Preserve available recovery access when rollback fails.
+- Certificate expiration does not terminate existing SSH sessions.
+- Mocked tests do not replace real integration validation.
 
 ## Documentation
 
 See [Architecture](docs/Architecture.md) for the system design,
-security controls, implementation decisions and planned workflows.
+security controls and implementation decisions.
 
 ## Project status
 
-Under active development as an Automation and Scripting project.
+Phase 7: secure sequential deployment implemented and validated.
+
+Next phase: parallel orchestration and large-scale simulation.
 
 The approved MVP remains unchanged.

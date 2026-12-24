@@ -63,6 +63,18 @@ function Invoke-ABOpenSsh {
         Maximum time allowed for connection establishment.
         Limited by the overall process timeout.
 
+    .PARAMETER CertificatePath
+        Path to the ED25519 validation certificate.
+        For TestCertificateLogin, the supplied server object
+        identifies the validation account and its private key.
+        The exact certificate must be loaded in the local SSH agent.
+    .PARAMETER ControlPath
+        Path to the dedicated administrative recovery socket.
+        When supplied, normal remote actions must reuse the
+        existing connection without opening a new connection.
+    .PARAMETER DeploymentId
+        Unique deployment identifier containing 32 lowercase
+        hexadecimal characters. Required for deployment actions.
     .OUTPUTS
         System.Management.Automation.PSCustomObject
 
@@ -125,7 +137,16 @@ function Invoke-ABOpenSsh {
             'GetSudoPolicy',
             'ValidateSudo',
             'ProbeSudoDenied',
-            'ProbeSudoInvalidArguments'
+            'ProbeSudoInvalidArguments',
+            'PrepareDeployment',
+            'ApplyDeployment',
+            'RollbackDeployment',
+            'CompleteDeployment',
+            'StartRecoveryConnection',
+            'CheckRecoveryConnection',
+            'CloseRecoveryConnection',
+            'TestCertificateLogin',
+            'RemoveDeploymentFiles'
         )]
         [string]$Action,
 
@@ -147,8 +168,74 @@ function Invoke-ABOpenSsh {
 
         [Parameter()]
         [ValidateNotNullOrEmpty()]
-        [string]$RemotePath
+        [string]$RemotePath,
+
+        [Parameter()]
+        [ValidateNotNullOrEmpty()]
+        [string]$DeploymentId,
+
+        [Parameter()]
+        [ValidateNotNullOrEmpty()]
+        [string]$ControlPath,
+
+        [Parameter()]
+        [ValidateNotNullOrEmpty()]
+        [string]$CertificatePath
     )
+
+    $recoveryActions = @(
+        'StartRecoveryConnection'
+        'CheckRecoveryConnection'
+        'CloseRecoveryConnection'
+    )
+
+    if (
+        $Action -in $recoveryActions -and
+        -not $PSBoundParameters.ContainsKey('ControlPath')
+    ) {
+        throw 'ControlPath is required for recovery actions.'
+    }
+
+    if (
+        $PSBoundParameters.ContainsKey('ControlPath') -and
+        $ControlPath -cnotmatch '\A/tmp/ab-[a-f0-9]{32}/control\z'
+    ) {
+        throw 'ControlPath must refer to a dedicated recovery socket.'
+    }
+
+    if ($Action -eq 'TestCertificateLogin') {
+
+        if (
+            [string]::IsNullOrWhiteSpace($CertificatePath) -or
+            -not [System.IO.Path]::IsPathFullyQualified($CertificatePath) -or
+            $CertificatePath -cmatch '["\\%$\p{Cc}]'
+        ) {
+            throw 'CertificatePath must refer to an absolute, supported certificate path.'
+        }
+
+        if ($PSBoundParameters.ContainsKey('ControlPath')) {
+            throw 'ControlPath is not allowed for certificate authentication.'
+        }
+    }
+    elseif ($PSBoundParameters.ContainsKey('CertificatePath')) {
+        throw 'CertificatePath is only supported by TestCertificateLogin.'
+    }
+
+    # Validate the identifier before any deployment operation.
+    if ($Action -in @(
+        'PrepareDeployment'
+        'ApplyDeployment'
+        'RollbackDeployment'
+        'CompleteDeployment'
+        'RemoveDeploymentFiles'
+    )) {
+        if ($DeploymentId -cnotmatch '\A[a-f0-9]{32}\z') {
+            throw 'DeploymentId must contain 32 lowercase hexadecimal characters.'
+        }
+    }
+    elseif ($PSBoundParameters.ContainsKey('DeploymentId')) {
+        throw 'DeploymentId is only supported by deployment actions.'
+    }
 
     #region Validate server information
 
@@ -400,6 +487,83 @@ function Invoke-ABOpenSsh {
     # The same security options apply to SSH and SCP.
     # Each entry is passed as a separate native argument.
 
+    $connectionOptions = @(
+        '-o'
+        'ControlMaster=no'
+        '-o'
+        'ControlPath=none'
+    )
+
+    if ($PSBoundParameters.ContainsKey('ControlPath')) {
+
+        if (-not ($IsLinux -or $IsMacOS)) {
+            throw 'Recovery connections require Linux or macOS.'
+        }
+
+        $directoryPath = Split-Path $ControlPath -Parent
+
+        $directoryInfo = Get-Item `
+            -LiteralPath $directoryPath `
+            -Force `
+            -ErrorAction Stop
+
+        if (
+            $directoryInfo -isnot [System.IO.DirectoryInfo] -or
+            $null -ne $directoryInfo.LinkTarget -or
+            [int][System.IO.File]::GetUnixFileMode($directoryPath) -ne 448
+        ) {
+            throw 'Recovery directory must be a regular directory with 0700 permissions.'
+        }
+
+        $socketInfo = [System.IO.FileInfo]::new($ControlPath)
+
+        if ($null -ne $socketInfo.LinkTarget) {
+            throw 'Recovery socket must not be a symbolic link.'
+        }
+
+        $connectionOptions = @(
+            '-o'
+            'ControlMaster=no'
+            '-o'
+            "ControlPath=$ControlPath"
+        )
+
+        if ($Action -eq 'StartRecoveryConnection') {
+
+            if (Test-Path -LiteralPath $ControlPath) {
+                throw 'Recovery socket already exists.'
+            }
+
+            $connectionOptions[1] = 'ControlMaster=yes'
+
+            $connectionOptions += @(
+                '-o'
+                'ControlPersist=no'
+                '-o'
+                'ServerAliveInterval=15'
+                '-o'
+                'ServerAliveCountMax=3'
+            )
+        }
+        elseif ($Action -notin $recoveryActions) {
+
+            # Refuse a fresh network connection if the socket
+            # is unavailable.
+            $connectionOptions += @(
+                '-o'
+                'ProxyCommand=/usr/bin/false'
+            )
+        }
+    }
+
+    $authenticationIdentityPath = $identityPath
+
+    if ($Action -eq 'TestCertificateLogin') {
+
+        # Select the exact certificate identity loaded in ssh-agent.
+        $authenticationIdentityPath = $CertificatePath
+    }
+
     $securityArguments = @(
         '-o'
         'BatchMode=yes'
@@ -438,7 +602,7 @@ function Invoke-ABOpenSsh {
         'IdentitiesOnly=yes'
 
         '-o'
-        ('IdentityFile="{0}"' -f $identityPath)
+        ('IdentityFile="{0}"' -f $authenticationIdentityPath)
 
         '-o'
         'AddKeysToAgent=no'
@@ -452,11 +616,7 @@ function Invoke-ABOpenSsh {
         '-o'
         'ClearAllForwardings=yes'
 
-        '-o'
-        'ControlMaster=no'
-
-        '-o'
-        'ControlPath=none'
+        $connectionOptions
 
         '-o'
         'ConnectionAttempts=1'
@@ -466,6 +626,42 @@ function Invoke-ABOpenSsh {
     )
 
     #endregion
+
+    if ($Action -eq 'TestCertificateLogin') {
+
+        if (-not [System.IO.File]::Exists($CertificatePath)) {
+            throw 'CertificatePath does not exist.'
+        }
+
+        $companionPath = "$CertificatePath-cert.pub"
+
+        if (
+            Get-Item -LiteralPath $companionPath `
+                -Force `
+                -ErrorAction SilentlyContinue
+        ) {
+            throw 'An unexpected companion certificate exists.'
+        }
+
+        $certificateLine = Get-Content `
+            -LiteralPath $CertificatePath `
+            -TotalCount 1 `
+            -ErrorAction Stop
+
+        if (
+            $certificateLine -cnotmatch
+                '\Assh-ed25519-cert-v01@openssh\.com[ \t]+'
+        ) {
+            throw 'An ED25519 SSH certificate is required.'
+        }
+
+        $securityArguments += @(
+            '-o'
+            'PubkeyAcceptedAlgorithms=ssh-ed25519-cert-v01@openssh.com'
+            '-o'
+            'HostbasedAuthentication=no'
+        )
+    }
 
     #region Construct action-specific arguments
 
@@ -498,6 +694,35 @@ function Invoke-ABOpenSsh {
             $remoteDestination
         )
     }
+    elseif ($Action -in $recoveryActions) {
+
+        $actionArguments = @(
+            '-l'
+            $Server.AdminUser
+            '-p'
+            ([string]$Server.Port)
+        )
+
+        switch ($Action) {
+
+            'StartRecoveryConnection' {
+                $actionArguments += @('-N', '-f')
+            }
+
+            'CheckRecoveryConnection' {
+                $actionArguments += @('-O', 'check')
+            }
+
+            'CloseRecoveryConnection' {
+                $actionArguments += @('-O', 'exit')
+            }
+        }
+
+        $actionArguments += @(
+            '--'
+            $serverHost
+        )
+    }
     else {
         # Only predefined commands may be executed.
         #
@@ -524,6 +749,24 @@ function Invoke-ABOpenSsh {
                 'LC_ALL=C /usr/bin/sudo -n -k -u root -- /usr/local/sbin/accessbroker-deploy validate'
             }
 
+            'TestCertificateLogin' {
+                'true'
+            }
+            'RemoveDeploymentFiles' {
+                "/usr/bin/rm -f -- accessbroker-stage-${DeploymentId}.pub accessbroker-stage-${DeploymentId}.principals"
+            }
+            'PrepareDeployment' {
+                "LC_ALL=C /usr/bin/sudo -n -k -u root -- /usr/local/sbin/accessbroker-deploy prepare $DeploymentId"
+            }
+            'ApplyDeployment' {
+                "LC_ALL=C /usr/bin/sudo -n -k -u root -- /usr/local/sbin/accessbroker-deploy apply $DeploymentId"
+            }
+            'RollbackDeployment' {
+                "LC_ALL=C /usr/bin/sudo -n -k -u root -- /usr/local/sbin/accessbroker-deploy rollback $DeploymentId"
+            }
+            'CompleteDeployment' {
+                "LC_ALL=C /usr/bin/sudo -n -k -u root -- /usr/local/sbin/accessbroker-deploy complete $DeploymentId"
+            }
             'ProbeSudoDenied' {
                 # The identity command does not modify
                 # the remote system if unexpectedly permitted.

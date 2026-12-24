@@ -4,35 +4,40 @@ function Import-ABInventory {
         Imports and validates an AccessBroker server inventory.
 
     .DESCRIPTION
-        Reads a CSV inventory containing SSH connection information
-        and validates each server against the supported inventory
-        format and AccessBroker policy.
+        Validates CSV server records against the AccessBroker policy.
 
-        Validation includes required columns, host identifiers,
-        SSH ports, administrative users, local key paths,
-        server groups and duplicate endpoints.
-
-        Relative key paths are resolved against the directory
-        containing the inventory file.
-
-        The function does not establish SSH connections or
-        modify local or remote configuration.
-
-        The complete inventory must be valid before any
+        By default, the complete inventory must be valid before
         server objects are returned.
 
+        Detailed validation returns valid and invalid records
+        separately. Invalid CSV structure, invalid policy files
+        and duplicate server endpoints prevent deployment.
+
+        Simulated transport does not require existing SSH keys.
+
+        This function does not establish SSH connections or
+        modify local or remote configuration.
+
     .PARAMETER InventoryPath
-        Path to the CSV file containing the server inventory.
+        Path to the CSV inventory file.
 
     .PARAMETER PolicyPath
         Path to the AccessBroker PSD1 policy file.
 
-    .OUTPUTS
-        System.Management.Automation.PSCustomObject
+    .PARAMETER TransportMode
+        Selects real or simulated transport validation.
+
+    .PARAMETER Detailed
+        Returns valid and invalid inventory records separately.
 
     .EXAMPLE
-        Import-ABInventory -InventoryPath './config/Inventory.csv' `
-            -PolicyPath './config/Policy.psd1'
+        Import-ABInventory -InventoryPath './Inventory.csv' `
+            -PolicyPath './Policy.psd1'
+
+    .EXAMPLE
+        Import-ABInventory -InventoryPath './Inventory.csv' `
+            -PolicyPath './Policy.psd1' `
+            -TransportMode Simulated -Detailed
     #>
 
     [CmdletBinding()]
@@ -44,10 +49,17 @@ function Import-ABInventory {
 
         [Parameter(Mandatory)]
         [ValidateNotNullOrEmpty()]
-        [string]$PolicyPath
+        [string]$PolicyPath,
+
+        [Parameter()]
+        [ValidateSet('Real', 'Simulated')]
+        [string]$TransportMode = 'Real',
+
+        [Parameter()]
+        [switch]$Detailed
     )
 
-    #region Resolve inventory path
+    #region Resolve inventory and policy
 
     $pathParams = @{
         LiteralPath = $InventoryPath
@@ -69,10 +81,6 @@ function Import-ABInventory {
         $resolvedInventory.ProviderPath
     )
 
-    #endregion
-
-    #region Import policy
-
     $policyParams = @{
         PolicyPath  = $PolicyPath
         ErrorAction = 'Stop'
@@ -93,12 +101,12 @@ function Import-ABInventory {
     )
 
     $identifierPattern = '\A[a-zA-Z0-9][a-zA-Z0-9_.-]*\z'
-
     $dnsLabelPattern = '\A[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\z'
-
     $ipv4Pattern = '\A(?:0|[1-9][0-9]{0,2})(?:\.(?:0|[1-9][0-9]{0,2})){3}\z'
 
     $servers = [System.Collections.Generic.List[psobject]]::new()
+
+    $invalidTargets = [System.Collections.Generic.List[psobject]]::new()
 
     $endpoints = [System.Collections.Generic.HashSet[string]]::new(
         [System.StringComparer]::Ordinal
@@ -119,7 +127,7 @@ function Import-ABInventory {
 
     try {
 
-        #region Configure CSV parser
+        #region Validate CSV header
 
         $parser.TextFieldType = (
             [Microsoft.VisualBasic.FileIO.FieldType]::Delimited
@@ -128,10 +136,6 @@ function Import-ABInventory {
         $parser.SetDelimiters(',')
         $parser.HasFieldsEnclosedInQuotes = $true
         $parser.TrimWhiteSpace = $false
-
-        #endregion
-
-        #region Validate CSV header
 
         if ($parser.EndOfData) {
             throw 'The inventory file is empty.'
@@ -164,197 +168,234 @@ function Import-ABInventory {
         while (-not $parser.EndOfData) {
 
             $recordNumber++
-
             $fields = @($parser.ReadFields())
 
-            if ($fields.Count -ne $requiredColumns.Count) {
-                throw "Inventory record $recordNumber has an invalid number of fields."
-            }
+            try {
 
-            foreach ($column in $requiredColumns) {
-
-                $field = $fields[$columnIndexes[$column]]
-
-                if (
-                    [string]::IsNullOrWhiteSpace($field) -or
-                    $field -match '\p{Cc}' -or
-                    $field -cne $field.Trim()
-                ) {
-                    throw "Inventory record $recordNumber has an invalid '$column' field."
-                }
-            }
-
-            $hostName = $fields[$columnIndexes['Host']]
-            $portText = $fields[$columnIndexes['Port']]
-            $adminUser = $fields[$columnIndexes['AdminUser']]
-            $keyPath = $fields[$columnIndexes['KeyPath']]
-            $group = $fields[$columnIndexes['Group']]
-
-            #region Validate host
-
-            [System.Net.IPAddress]$parsedAddress = $null
-
-            if ($hostName.Contains(':')) {
-
-                if (
-                    $hostName -cnotmatch '\A[0-9A-Fa-f:.]+\z' -or
-                    -not [System.Net.IPAddress]::TryParse(
-                        $hostName,
-                        [ref]$parsedAddress
-                    ) -or
-                    $parsedAddress.AddressFamily -ne
-                        [System.Net.Sockets.AddressFamily]::InterNetworkV6
-                ) {
-                    throw "Inventory record $recordNumber contains an invalid IPv6 address."
+                if ($fields.Count -ne $requiredColumns.Count) {
+                    throw [System.FormatException]::new(
+                        "Inventory record $recordNumber has an invalid number of fields."
+                    )
                 }
 
-                $normalizedHost = $parsedAddress.ToString()
-            }
-            elseif ($hostName -cmatch '\A[0-9.]+\z') {
+                # Validate endpoint fields before other fields,
+                # so duplicates cannot bypass validation.
 
-                if (
-                    $hostName -cnotmatch $ipv4Pattern -or
-                    -not [System.Net.IPAddress]::TryParse(
-                        $hostName,
-                        [ref]$parsedAddress
-                    ) -or
-                    $parsedAddress.AddressFamily -ne
-                        [System.Net.Sockets.AddressFamily]::InterNetwork
-                ) {
-                    throw "Inventory record $recordNumber contains an invalid IPv4 address."
+                foreach ($column in @('Host', 'Port')) {
+
+                    $field = $fields[$columnIndexes[$column]]
+
+                    if (
+                        [string]::IsNullOrWhiteSpace($field) -or
+                        $field -match '\p{Cc}' -or
+                        $field -cne $field.Trim()
+                    ) {
+                        throw [System.FormatException]::new(
+                            "Inventory record $recordNumber has an invalid '$column' field."
+                        )
+                    }
                 }
 
-                $normalizedHost = $parsedAddress.ToString()
-            }
-            else {
+                $hostName = $fields[$columnIndexes['Host']]
+                $portText = $fields[$columnIndexes['Port']]
 
-                $dnsName = $hostName
+                # Validate and normalize the hostname or IP address.
 
-                if ($dnsName.EndsWith('.')) {
-                    $dnsName = $dnsName.Substring(
-                        0,
-                        $dnsName.Length - 1
+                [System.Net.IPAddress]$parsedAddress = $null
+
+                if ($hostName.Contains(':')) {
+
+                    if (
+                        $hostName -cnotmatch '\A[0-9A-Fa-f:.]+\z' -or
+                        -not [System.Net.IPAddress]::TryParse(
+                            $hostName,
+                            [ref]$parsedAddress
+                        ) -or
+                        $parsedAddress.AddressFamily -ne
+                            [System.Net.Sockets.AddressFamily]::InterNetworkV6
+                    ) {
+                        throw [System.FormatException]::new(
+                            "Inventory record $recordNumber contains an invalid IPv6 address."
+                        )
+                    }
+
+                    $normalizedHost = $parsedAddress.ToString()
+                }
+                elseif ($hostName -cmatch '\A[0-9.]+\z') {
+
+                    if (
+                        $hostName -cnotmatch $ipv4Pattern -or
+                        -not [System.Net.IPAddress]::TryParse(
+                            $hostName,
+                            [ref]$parsedAddress
+                        ) -or
+                        $parsedAddress.AddressFamily -ne
+                            [System.Net.Sockets.AddressFamily]::InterNetwork
+                    ) {
+                        throw [System.FormatException]::new(
+                            "Inventory record $recordNumber contains an invalid IPv4 address."
+                        )
+                    }
+
+                    $normalizedHost = $parsedAddress.ToString()
+                }
+                else {
+
+                    $dnsName = $hostName.TrimEnd([char]'.')
+
+                    if (
+                        $dnsName.Length -eq 0 -or
+                        $dnsName.Length -gt 253 -or
+                        $hostName.EndsWith('..')
+                    ) {
+                        throw [System.FormatException]::new(
+                            "Inventory record $recordNumber contains an invalid host name."
+                        )
+                    }
+
+                    foreach ($label in ($dnsName -split '\.')) {
+                        if ($label -cnotmatch $dnsLabelPattern) {
+                            throw [System.FormatException]::new(
+                                "Inventory record $recordNumber contains an invalid host name."
+                            )
+                        }
+                    }
+
+                    $normalizedHost = $hostName.ToLowerInvariant()
+                }
+
+                # Validate SSH port.
+
+                [int]$port = 0
+
+                if (
+                    $portText -cnotmatch '\A[0-9]+\z' -or
+                    -not [int]::TryParse($portText, [ref]$port) -or
+                    $port -lt 1 -or
+                    $port -gt 65535
+                ) {
+                    throw [System.FormatException]::new(
+                        "Inventory record $recordNumber must contain an SSH port between 1 and 65535."
+                    )
+                }
+
+                # Reject duplicate endpoints for the entire inventory.
+
+                $endpointHost = $normalizedHost.TrimEnd([char]'.')
+
+                if (
+                    $null -ne $parsedAddress -and
+                    $parsedAddress.IsIPv4MappedToIPv6
+                ) {
+                    $endpointHost = $parsedAddress.MapToIPv4().ToString()
+                }
+
+                $endpoint = '{0}|{1}' -f $endpointHost, $port
+
+                if (-not $endpoints.Add($endpoint)) {
+                    throw "Inventory record $recordNumber contains a duplicate server endpoint."
+                }
+
+                # Validate remaining required fields.
+
+                foreach ($column in @('AdminUser', 'KeyPath', 'Group')) {
+
+                    $field = $fields[$columnIndexes[$column]]
+
+                    if (
+                        [string]::IsNullOrWhiteSpace($field) -or
+                        $field -match '\p{Cc}' -or
+                        $field -cne $field.Trim()
+                    ) {
+                        throw [System.FormatException]::new(
+                            "Inventory record $recordNumber has an invalid '$column' field."
+                        )
+                    }
+                }
+
+                $adminUser = $fields[$columnIndexes['AdminUser']]
+                $keyPath = $fields[$columnIndexes['KeyPath']]
+                $group = $fields[$columnIndexes['Group']]
+
+                if ($adminUser -cnotmatch $identifierPattern) {
+                    throw [System.FormatException]::new(
+                        "Inventory record $recordNumber contains an invalid administrative user."
                     )
                 }
 
                 if (
-                    $dnsName.Length -eq 0 -or
-                    $dnsName.Length -gt 253
+                    $group -cnotmatch $identifierPattern -or
+                    $policy.ServerGroups.Keys -cnotcontains $group
                 ) {
-                    throw "Inventory record $recordNumber contains an invalid host name."
+                    throw [System.FormatException]::new(
+                        "Inventory record $recordNumber references an unknown or invalid server group."
+                    )
                 }
 
-                foreach ($label in ($dnsName -split '\.')) {
-                    if ($label -cnotmatch $dnsLabelPattern) {
-                        throw "Inventory record $recordNumber contains an invalid host name."
+                # Resolve local SSH key path.
+
+                if ($keyPath.StartsWith('~/')) {
+
+                    $keyPath = Join-Path -Path $HOME `
+                        -ChildPath $keyPath.Substring(2)
+                }
+                elseif ($keyPath.StartsWith('~')) {
+                    throw [System.FormatException]::new(
+                        "Inventory record $recordNumber contains an unsupported home directory path."
+                    )
+                }
+
+                try {
+                    $resolvedKeyPath = [System.IO.Path]::GetFullPath(
+                        $keyPath,
+                        $inventoryDirectory
+                    )
+                }
+                catch {
+                    throw [System.FormatException]::new(
+                        "Inventory record $recordNumber contains an invalid SSH key path."
+                    )
+                }
+
+                if (
+                    $TransportMode -eq 'Real' -and
+                    -not [System.IO.File]::Exists($resolvedKeyPath)
+                ) {
+                    throw [System.FormatException]::new(
+                        "Inventory record $recordNumber references an SSH key file that does not exist."
+                    )
+                }
+
+                $servers.Add(
+                    [pscustomobject][ordered]@{
+                        Host      = $normalizedHost
+                        Port      = $port
+                        AdminUser = $adminUser
+                        KeyPath   = $resolvedKeyPath
+                        Group     = $group
                     }
-                }
-
-                $normalizedHost = $hostName.ToLowerInvariant()
-            }
-
-            #endregion
-
-            #region Validate SSH port
-
-            [int]$port = 0
-
-            if (
-                $portText -cnotmatch '\A[0-9]+\z' -or
-                -not [int]::TryParse($portText, [ref]$port) -or
-                $port -lt 1 -or
-                $port -gt 65535
-            ) {
-                throw "Inventory record $recordNumber must contain an SSH port between 1 and 65535."
-            }
-
-            #endregion
-
-            #region Validate administrative user
-
-            if ($adminUser -cnotmatch $identifierPattern) {
-                throw "Inventory record $recordNumber contains an invalid administrative user."
-            }
-
-            #endregion
-
-            #region Validate server group
-
-            if (
-                $group -cnotmatch $identifierPattern -or
-                $policy.ServerGroups.Keys -cnotcontains $group
-            ) {
-                throw "Inventory record $recordNumber references an unknown or invalid server group."
-            }
-
-            #endregion
-
-            #region Resolve local SSH key path
-
-            if ($keyPath.StartsWith('~/')) {
-
-                $keyPath = Join-Path -Path $HOME `
-                    -ChildPath $keyPath.Substring(2)
-            }
-            elseif ($keyPath.StartsWith('~')) {
-                throw "Inventory record $recordNumber contains an unsupported home directory path."
-            }
-
-            try {
-                $resolvedKeyPath = [System.IO.Path]::GetFullPath(
-                    $keyPath,
-                    $inventoryDirectory
                 )
             }
-            catch {
-                throw "Inventory record $recordNumber contains an invalid SSH key path."
+            catch [System.FormatException] {
+
+                if (-not $Detailed) {
+                    throw
+                }
+
+                $invalidTargets.Add(
+                    [pscustomobject][ordered]@{
+                        RecordNumber = $recordNumber
+                        ErrorMessage = $_.Exception.Message
+                    }
+                )
             }
+        }
 
-            if (-not [System.IO.File]::Exists($resolvedKeyPath)) {
-                throw "Inventory record $recordNumber references an SSH key file that does not exist."
-            }
-
-            #endregion
-
-            #region Prevent duplicate endpoints
-
-            $endpointHost = $normalizedHost.TrimEnd([char]'.')
-
-            if (
-                $null -ne $parsedAddress -and
-                $parsedAddress.IsIPv4MappedToIPv6
-            ) {
-                $endpointHost = $parsedAddress.MapToIPv4().ToString()
-            }
-
-            $endpoint = '{0}|{1}' -f $endpointHost, $port
-
-            if (-not $endpoints.Add($endpoint)) {
-                throw "Inventory record $recordNumber contains a duplicate server endpoint."
-            }
-
-            #endregion
-
-            #region Store validated server
-
-            $server = [pscustomobject][ordered]@{
-                Host      = $normalizedHost
-                Port      = $port
-                AdminUser = $adminUser
-                KeyPath   = $resolvedKeyPath
-                Group     = $group
-            }
-
-            $servers.Add($server)
-
-            #endregion
+        if ($recordNumber -eq 0) {
+            throw 'The inventory must contain at least one server.'
         }
 
         #endregion
-
-        if ($servers.Count -eq 0) {
-            throw 'The inventory must contain at least one server.'
-        }
     }
     catch [Microsoft.VisualBasic.FileIO.MalformedLineException] {
         throw 'The inventory contains malformed CSV data.'
@@ -363,9 +404,13 @@ function Import-ABInventory {
         $parser.Dispose()
     }
 
-    #region Return validated inventory
+    if ($Detailed) {
+
+        return [pscustomobject][ordered]@{
+            ValidTargets   = $servers.ToArray()
+            InvalidTargets = $invalidTargets.ToArray()
+        }
+    }
 
     return $servers.ToArray()
-
-    #endregion
 }

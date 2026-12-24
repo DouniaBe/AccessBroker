@@ -50,6 +50,230 @@ Describe 'Invoke-ABTransport sudo actions' {
             -Scope It
     }
 
+    Context 'Certificate login and cleanup simulation' {
+
+        It 'Should simulate certificate authentication' {
+
+            $params = $script:sudoParams.Clone()
+            $params.Action = 'TestCertificateLogin'
+            $params.CertificatePath = '/tmp/validation-cert.pub'
+
+            $result = Invoke-ABTransport @params
+
+            $result.Success | Should -BeTrue
+            $result.Transport | Should -BeExactly 'Fake'
+        }
+
+        It 'Should reject certificate login without a certificate' {
+
+            $params = $script:sudoParams.Clone()
+            $params.Action = 'TestCertificateLogin'
+
+            { Invoke-ABTransport @params } |
+                Should -Throw '*CertificatePath*'
+        }
+
+        It 'Should reject certificate login through a recovery connection' {
+
+            $params = $script:sudoParams.Clone()
+            $params.Action = 'TestCertificateLogin'
+            $params.CertificatePath = '/tmp/validation-cert.pub'
+            $params.ControlPath = '/tmp/ab-0123456789abcdef0123456789abcdef/control'
+
+            { Invoke-ABTransport @params } |
+                Should -Throw '*ControlPath*'
+        }
+
+        It 'Should simulate removal of deployment staging files' {
+
+            $params = $script:sudoParams.Clone()
+            $params.Action = 'RemoveDeploymentFiles'
+            $params.DeploymentId = '0123456789abcdef0123456789abcdef'
+
+            $result = Invoke-ABTransport @params
+
+            $result.Success | Should -BeTrue
+        }
+    }
+
+    Context 'Recovery connection simulation' {
+
+        It 'Should simulate <ActionName>' -ForEach @(
+            @{
+                ActionName = 'StartRecoveryConnection'
+                ExpectedOutput = 'AB_RECOVERY_STARTED'
+            }
+            @{
+                ActionName = 'CheckRecoveryConnection'
+                ExpectedOutput = 'AB_RECOVERY_READY'
+            }
+            @{
+                ActionName = 'CloseRecoveryConnection'
+                ExpectedOutput = 'AB_RECOVERY_CLOSED'
+            }
+        ) {
+
+            $params = $script:sudoParams.Clone()
+            $params.Action = $ActionName
+            $params.ControlPath = '/tmp/ab-0123456789abcdef0123456789abcdef/control'
+
+            $result = Invoke-ABTransport @params
+
+            $result.Success | Should -BeTrue
+            $result.Transport | Should -BeExactly 'Fake'
+            $result.StandardOutput | Should -BeExactly $ExpectedOutput
+        }
+
+        It 'Should reject missing or invalid control paths: <Case>' -ForEach @(
+            @{
+                Case = 'Missing socket'
+                SocketPath = $null
+            }
+            @{
+                Case = 'Arbitrary socket'
+                SocketPath = '/tmp/other-socket'
+            }
+            @{
+                Case = 'Relative socket'
+                SocketPath = './control'
+            }
+        ) {
+
+            $params = $script:sudoParams.Clone()
+            $params.Action = 'StartRecoveryConnection'
+
+            if ($null -ne $SocketPath) {
+                $params.ControlPath = $SocketPath
+            }
+
+            { Invoke-ABTransport @params } |
+                Should -Throw '*ControlPath*'
+
+            $params.Remove('Transport')
+
+            { Invoke-ABFakeTransport @params } |
+                Should -Throw '*ControlPath*'
+        }
+    }
+
+    Context 'Deployment action forwarding' {
+
+        It 'Should simulate <ActionName> successfully' -ForEach @(
+            @{
+                ActionName = 'PrepareDeployment'
+                ExpectedOutput = 'AB_PREPARED'
+            }
+            @{
+                ActionName = 'ApplyDeployment'
+                ExpectedOutput = "AB_CONFIGURATION_VALIDATED`nAB_RELOAD_SUCCEEDED"
+            }
+            @{
+                ActionName = 'RollbackDeployment'
+                ExpectedOutput = 'AB_ROLLBACK_SUCCEEDED'
+            }
+            @{
+                ActionName = 'CompleteDeployment'
+                ExpectedOutput = 'AB_COMPLETED'
+            }
+        ) {
+            $params = $script:sudoParams.Clone()
+            $params.Action = $ActionName
+            $params.DeploymentId = '0123456789abcdef0123456789abcdef'
+
+            $result = Invoke-ABTransport @params
+
+            $result.Transport | Should -BeExactly 'Fake'
+            $result.Action | Should -BeExactly $ActionName
+            $result.Success | Should -BeTrue
+            $result.ExitCode | Should -Be 0
+            $result.StandardOutput | Should -BeExactly $ExpectedOutput
+        }
+
+        It 'Should forward the deployment identifier to OpenSSH' {
+
+            Mock Invoke-ABOpenSsh {
+                [pscustomobject]@{
+                    Success = $true
+                }
+            }
+
+            $params = $script:sudoParams.Clone()
+            $params.Transport = 'OpenSsh'
+            $params.Action = 'PrepareDeployment'
+            $params.DeploymentId = '0123456789abcdef0123456789abcdef'
+            $params.KnownHostsPath = Join-Path $TestDrive 'known_hosts'
+
+            $result = Invoke-ABTransport @params
+
+            $result.Success | Should -BeTrue
+
+            Should -Invoke Invoke-ABOpenSsh `
+                -Times 1 `
+                -Exactly `
+                -Scope It `
+                -ParameterFilter {
+                    $Action -eq 'PrepareDeployment' -and
+                    $DeploymentId -ceq '0123456789abcdef0123456789abcdef'
+                }
+        }
+
+        It 'Should reject invalid identifiers in both simulation layers: <Case>' -ForEach @(
+            @{
+                Case = 'Missing identifier'
+                Identifier = $null
+                ActionName = 'PrepareDeployment'
+            }
+            @{
+                Case = 'Invalid length'
+                Identifier = 'abc'
+                ActionName = 'ApplyDeployment'
+            }
+            @{
+                Case = 'Uppercase identifier'
+                Identifier = '0123456789ABCDEF0123456789ABCDEF'
+                ActionName = 'RollbackDeployment'
+            }
+            @{
+                Case = 'Invalid characters'
+                Identifier = 'invalid;id'
+                ActionName = 'CompleteDeployment'
+            }
+            @{
+                Case = 'Unexpected identifier'
+                Identifier = '0123456789abcdef0123456789abcdef'
+                ActionName = 'ValidateSudo'
+            }
+        ) {
+            $params = $script:sudoParams.Clone()
+            $params.Action = $ActionName
+
+            if ($null -ne $Identifier) {
+                $params.DeploymentId = $Identifier
+            }
+
+            { Invoke-ABTransport @params } |
+                Should -Throw '*DeploymentId*'
+
+            $params.Remove('Transport')
+
+            { Invoke-ABFakeTransport @params } |
+                Should -Throw '*DeploymentId*'
+        }
+
+        It 'Should propagate a simulated deployment failure' {
+
+            $params = $script:sudoParams.Clone()
+            $params.Action = 'ApplyDeployment'
+            $params.DeploymentId = '0123456789abcdef0123456789abcdef'
+            $params.Scenario = 'RemoteCommandFailure'
+
+            $result = Invoke-ABTransport @params
+
+            $result.Success | Should -BeFalse
+            $result.ExitCode | Should -Not -Be 0
+        }
+    }
+
     Context 'Transport selection and forwarding' {
 
         BeforeEach {

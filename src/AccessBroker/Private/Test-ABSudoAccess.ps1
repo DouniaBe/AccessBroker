@@ -31,6 +31,9 @@ function Test-ABSudoAccess {
     .PARAMETER KnownHostsPath
         Path to the trusted SSH known_hosts file.
 
+    .PARAMETER Deployment
+        Requires the restricted deployment policy in addition
+        to the existing validation permission.
     .PARAMETER PolicyScenario
         Simulated result of the sudo policy request.
 
@@ -80,6 +83,9 @@ function Test-ABSudoAccess {
         [string]$KnownHostsPath,
 
         [Parameter()]
+        [switch]$Deployment,
+
+        [Parameter()]
         [ValidateSet(
             'Success',
             'ConnectionFailure',
@@ -88,7 +94,8 @@ function Test-ABSudoAccess {
             'ChangedHostKey',
             'RemoteCommandFailure',
             'Timeout',
-            'SudoPolicyTooBroad'
+            'SudoPolicyTooBroad',
+            'DeploymentSudoPolicy'
         )]
         [string]$PolicyScenario = 'Success',
 
@@ -197,6 +204,14 @@ function Test-ABSudoAccess {
     }
 
     #endregion
+
+    if (
+        $Deployment -and
+        $Transport -eq 'Fake' -and
+        -not $PSBoundParameters.ContainsKey('PolicyScenario')
+    ) {
+        $PolicyScenario = 'DeploymentSudoPolicy'
+    }
 
     #region Initialize validation result
 
@@ -608,6 +623,10 @@ function Test-ABSudoAccess {
 
             $passwordRulePattern = '\A\(ALL(?:[ \t]*:[ \t]*ALL)?\)[ \t]+(?:PASSWD:[ \t]+)?ALL\z'
 
+            $deploymentRule = '(root) NOPASSWD: /usr/local/sbin/accessbroker-deploy ^(prepare|apply|rollback|complete) [a-f0-9]{32}$'
+
+            $expectedDeploymentRuleCount = [int]$Deployment.IsPresent
+            $deploymentRuleCount = 0
             $requiredRuleCount = 0
             $passwordRuleCount = 0
 
@@ -625,6 +644,11 @@ function Test-ABSudoAccess {
 
                     continue
 
+                }
+
+                if ($Deployment -and $policyEntry -ceq $deploymentRule) {
+                    $deploymentRuleCount++
+                    continue
                 }
 
                 if ($policyEntry -cmatch $passwordRulePattern) {
@@ -648,6 +672,7 @@ function Test-ABSudoAccess {
 
             if (
                 $requiredRuleCount -ne 1 -or
+                $deploymentRuleCount -ne $expectedDeploymentRuleCount -or
                 $passwordRuleCount -gt 1
             ) {
 
