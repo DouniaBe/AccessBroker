@@ -151,18 +151,7 @@ BeforeAll {
         }
     }
 
-    function Get-TestRegistryHash {
-        [CmdletBinding()]
-        param ()
-
-        $hashParams = @{
-            LiteralPath = Get-TestRegistryPath
-            Algorithm   = 'SHA256'
-            ErrorAction = 'Stop'
-        }
-
-        return (Get-FileHash @hashParams).Hash
-    }
+    . (Join-Path $PSScriptRoot '../Helpers/Get-TestRegistryHash.ps1')
 
     function Write-TestRegistryFixture {
         [CmdletBinding(SupportsShouldProcess)]
@@ -444,14 +433,14 @@ Describe 'Initialize-ABCertificateRegistry' -Skip:$IsWindows {
 
             Invoke-TestRegistryInitialization -InitialSerial 6
 
-            $hashBefore = Get-TestRegistryHash
+            $hashBefore = Get-TestRegistryHash -Path (Get-TestRegistryPath)
 
             {
                 Invoke-TestRegistryInitialization -InitialSerial 10
 
             } | Should -Throw '*registry already exists*'
 
-            Get-TestRegistryHash |
+            Get-TestRegistryHash -Path (Get-TestRegistryPath) |
                 Should -BeExactly $hashBefore
         }
 
@@ -461,14 +450,14 @@ Describe 'Initialize-ABCertificateRegistry' -Skip:$IsWindows {
                 -Content '{invalid-json' `
                 -Confirm:$false
 
-            $hashBefore = Get-TestRegistryHash
+            $hashBefore = Get-TestRegistryHash -Path (Get-TestRegistryPath)
 
             {
                 Invoke-TestRegistryInitialization -InitialSerial 1
 
             } | Should -Throw
 
-            Get-TestRegistryHash |
+            Get-TestRegistryHash -Path (Get-TestRegistryPath) |
                 Should -BeExactly $hashBefore
         }
 
@@ -714,13 +703,13 @@ Describe 'Initialize-ABCertificateRegistry' -Skip:$IsWindows {
 
             Invoke-TestRegistryInitialization -InitialSerial 6
 
-            $hashBefore = Get-TestRegistryHash
+            $hashBefore = Get-TestRegistryHash -Path (Get-TestRegistryPath)
 
             Invoke-TestRegistryInitialization `
                 -InitialSerial 1 `
                 -Simulate
 
-            Get-TestRegistryHash |
+            Get-TestRegistryHash -Path (Get-TestRegistryPath) |
                 Should -BeExactly $hashBefore
         }
 

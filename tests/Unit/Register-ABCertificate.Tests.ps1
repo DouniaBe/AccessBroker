@@ -57,16 +57,7 @@ BeforeAll {
         } $request
     }
 
-    function Get-TestRegistryHash {
-
-        $request = @{
-            LiteralPath = $testState.Paths.RegistryFilePath
-            Algorithm   = 'SHA256'
-            ErrorAction = 'Stop'
-        }
-
-        (Get-FileHash @request).Hash
-    }
+    . (Join-Path $PSScriptRoot '../Helpers/Get-TestRegistryHash.ps1')
 
     function Get-TestReservedSerial {
 
@@ -339,13 +330,13 @@ Describe 'Register-ABCertificate' -Skip:$IsWindows {
 
             $testState.Record.Serial = (Get-TestRegistry).NextSerial
 
-            $before = Get-TestRegistryHash
+            $before = Get-TestRegistryHash -Path $testState.Paths.RegistryFilePath
 
             {
                 Invoke-TestRegistration -Record $testState.Record
             } | Should -Throw '*has not been reserved*'
 
-            Get-TestRegistryHash | Should -BeExactly $before
+            Get-TestRegistryHash -Path $testState.Paths.RegistryFilePath | Should -BeExactly $before
         }
 
         It 'rejects a serial greater than NextSerial' {
@@ -406,13 +397,13 @@ Describe 'Register-ABCertificate' -Skip:$IsWindows {
 
             Invoke-TestRegistration -Record $testState.Record
 
-            $before = Get-TestRegistryHash
+            $before = Get-TestRegistryHash -Path $testState.Paths.RegistryFilePath
 
             {
                 Invoke-TestRegistration -Record $testState.Record
             } | Should -Throw '*already exists*'
 
-            Get-TestRegistryHash | Should -BeExactly $before
+            Get-TestRegistryHash -Path $testState.Paths.RegistryFilePath | Should -BeExactly $before
         }
 
         It 'rejects a duplicate certificate path' {
@@ -427,13 +418,13 @@ Describe 'Register-ABCertificate' -Skip:$IsWindows {
             $secondRecord.CertificatePath =
                 $testState.Record.CertificatePath
 
-            $before = Get-TestRegistryHash
+            $before = Get-TestRegistryHash -Path $testState.Paths.RegistryFilePath
 
             {
                 Invoke-TestRegistration -Record $secondRecord
             } | Should -Throw '*path is already registered*'
 
-            Get-TestRegistryHash | Should -BeExactly $before
+            Get-TestRegistryHash -Path $testState.Paths.RegistryFilePath | Should -BeExactly $before
         }
     }
 
@@ -443,13 +434,13 @@ Describe 'Register-ABCertificate' -Skip:$IsWindows {
 
             $testState.Record.Remove('Principal')
 
-            $before = Get-TestRegistryHash
+            $before = Get-TestRegistryHash -Path $testState.Paths.RegistryFilePath
 
             {
                 Invoke-TestRegistration -Record $testState.Record
             } | Should -Throw
 
-            Get-TestRegistryHash | Should -BeExactly $before
+            Get-TestRegistryHash -Path $testState.Paths.RegistryFilePath | Should -BeExactly $before
         }
 
         It 'rejects an unknown metadata field' {
@@ -534,13 +525,13 @@ Describe 'Register-ABCertificate' -Skip:$IsWindows {
                 '{invalid json'
             )
 
-            $before = Get-TestRegistryHash
+            $before = Get-TestRegistryHash -Path $testState.Paths.RegistryFilePath
 
             {
                 Invoke-TestRegistration -Record $testState.Record
             } | Should -Throw
 
-            Get-TestRegistryHash | Should -BeExactly $before
+            Get-TestRegistryHash -Path $testState.Paths.RegistryFilePath | Should -BeExactly $before
         }
 
         It 'rejects an insecure registry file' {
@@ -569,7 +560,7 @@ Describe 'Register-ABCertificate' -Skip:$IsWindows {
 
         It 'preserves the registry when saving fails' {
 
-            $before = Get-TestRegistryHash
+            $before = Get-TestRegistryHash -Path $testState.Paths.RegistryFilePath
 
             Mock -CommandName Save-ABCertificateRegistry `
                 -ModuleName AccessBroker `
@@ -581,7 +572,7 @@ Describe 'Register-ABCertificate' -Skip:$IsWindows {
                 Invoke-TestRegistration -Record $testState.Record
             } | Should -Throw '*Simulated registry storage failure*'
 
-            Get-TestRegistryHash | Should -BeExactly $before
+            Get-TestRegistryHash -Path $testState.Paths.RegistryFilePath | Should -BeExactly $before
         }
 
         It 'releases the registry lock after a storage failure' {
@@ -649,7 +640,7 @@ Describe 'Register-ABCertificate' -Skip:$IsWindows {
 
         It 'rejects registration when the registry lock is unavailable' {
 
-            $before = Get-TestRegistryHash
+            $before = Get-TestRegistryHash -Path $testState.Paths.RegistryFilePath
 
             Mock -CommandName Enter-ABRegistryLock `
                 -ModuleName AccessBroker `
@@ -661,7 +652,7 @@ Describe 'Register-ABCertificate' -Skip:$IsWindows {
                 Invoke-TestRegistration -Record $testState.Record
             } | Should -Throw '*Unable to acquire the registry lock*'
 
-            Get-TestRegistryHash | Should -BeExactly $before
+            Get-TestRegistryHash -Path $testState.Paths.RegistryFilePath | Should -BeExactly $before
         }
     }
 
@@ -669,13 +660,13 @@ Describe 'Register-ABCertificate' -Skip:$IsWindows {
 
         It 'does not modify the registry in WhatIf mode' {
 
-            $before = Get-TestRegistryHash
+            $before = Get-TestRegistryHash -Path $testState.Paths.RegistryFilePath
 
             Invoke-TestRegistration `
                 -Record $testState.Record `
                 -Simulate
 
-            Get-TestRegistryHash | Should -BeExactly $before
+            Get-TestRegistryHash -Path $testState.Paths.RegistryFilePath | Should -BeExactly $before
 
             (Get-TestRegistry).Certificates.Count |
                 Should -Be 0

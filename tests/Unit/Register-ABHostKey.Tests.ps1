@@ -8,6 +8,7 @@ BeforeAll {
 
     . (Join-Path $script:abTrustPrivatePath 'Initialize-ABRuntime.ps1')
 
+    . (Join-Path $script:abTrustPrivatePath 'Assert-ABTransportServer.ps1')
     . (Join-Path $script:abTrustPrivatePath 'Get-ABVerifiedHostKey.ps1')
 
     . (Join-Path $script:abTrustPrivatePath 'Register-ABHostKey.ps1')

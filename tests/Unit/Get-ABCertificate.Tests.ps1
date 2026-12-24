@@ -92,24 +92,7 @@ BeforeAll {
         }
     }
 
-    function Get-TestRegistryHash {
-
-        [CmdletBinding()]
-        [OutputType([string])]
-        param (
-
-            [Parameter(Mandatory)]
-            [string]$Path
-        )
-
-        $hashParams = @{
-            LiteralPath = $Path
-            Algorithm   = 'SHA256'
-            ErrorAction = 'Stop'
-        }
-
-        (Get-FileHash @hashParams).Hash
-    }
+    . (Join-Path $PSScriptRoot '../Helpers/Get-TestRegistryHash.ps1')
 }
 
 Describe 'Get-ABCertificate' {

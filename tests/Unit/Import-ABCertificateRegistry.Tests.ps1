@@ -186,19 +186,7 @@ BeforeAll {
         } $requestParams
     }
 
-    function Get-TestRegistryHash {
-        [CmdletBinding()]
-        [OutputType([string])]
-        param ()
-
-        $hashParams = @{
-            LiteralPath = $testState.RegistryFilePath
-            Algorithm   = 'SHA256'
-            ErrorAction = 'Stop'
-        }
-
-        return (Get-FileHash @hashParams).Hash
-    }
+    . (Join-Path $PSScriptRoot '../Helpers/Get-TestRegistryHash.ps1')
 
     function Test-RegistryFunctionExported {
         [CmdletBinding()]
@@ -1396,7 +1384,7 @@ Describe 'Import-ABCertificateRegistry' {
                 -Content '{"SchemaVersion":1,"NextSerial":1,"Certificates":[]}' `
                 -Confirm:$false
 
-            $hashBefore = Get-TestRegistryHash
+            $hashBefore = Get-TestRegistryHash -Path $testState.RegistryFilePath
 
             [System.IO.File]::SetUnixFileMode(
                 $testState.RegistryPath,
@@ -1415,7 +1403,7 @@ Describe 'Import-ABCertificateRegistry' {
 
                 $actualMode | Should -Be 493
 
-                Get-TestRegistryHash |
+                Get-TestRegistryHash -Path $testState.RegistryFilePath |
                     Should -Be $hashBefore
 
             } finally {
@@ -1448,11 +1436,11 @@ Describe 'Import-ABCertificateRegistry' {
             Write-TestRegistryObject `
                 -Registry $registry -Confirm:$false
 
-            $hashBefore = Get-TestRegistryHash
+            $hashBefore = Get-TestRegistryHash -Path $testState.RegistryFilePath
 
             $null = Invoke-TestRegistryImport
 
-            Get-TestRegistryHash |
+            Get-TestRegistryHash -Path $testState.RegistryFilePath |
                 Should -BeExactly $hashBefore
         }
 
@@ -1461,12 +1449,12 @@ Describe 'Import-ABCertificateRegistry' {
             Write-TestRegistryFixture `
                 -Content '{"broken":' -Confirm:$false
 
-            $hashBefore = Get-TestRegistryHash
+            $hashBefore = Get-TestRegistryHash -Path $testState.RegistryFilePath
 
             { Invoke-TestRegistryImport } |
                 Should -Throw '*invalid JSON*'
 
-            Get-TestRegistryHash |
+            Get-TestRegistryHash -Path $testState.RegistryFilePath |
                 Should -BeExactly $hashBefore
         }
 

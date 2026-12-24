@@ -1,4 +1,7 @@
 BeforeAll {
+    . (Join-Path -Path $PSScriptRoot -ChildPath '../../src/AccessBroker/Private/Assert-ABTransportServer.ps1')
+    . (Join-Path -Path $PSScriptRoot -ChildPath '../../src/AccessBroker/Private/Assert-ABTransportFilePath.ps1')
+
 
     $privatePath = Join-Path `
         -Path $PSScriptRoot `
