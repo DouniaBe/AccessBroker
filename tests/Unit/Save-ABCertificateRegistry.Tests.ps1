@@ -172,19 +172,7 @@ BeforeAll {
         return $testState.RuntimePath
     }
 
-    function Get-TestRegistryHash {
-        [CmdletBinding()]
-        [OutputType([string])]
-        param ()
-
-        $hashParams = @{
-            LiteralPath = Get-TestRegistryPath
-            Algorithm   = 'SHA256'
-            ErrorAction = 'Stop'
-        }
-
-        return (Get-FileHash @hashParams).Hash
-    }
+    . (Join-Path $PSScriptRoot '../Helpers/Get-TestRegistryHash.ps1')
 
     function Get-TestTemporaryFileCount {
         [CmdletBinding()]
@@ -315,14 +303,14 @@ Describe 'Save-ABCertificateRegistry' -Skip:$IsWindows {
             Invoke-TestRegistrySave `
                 -Registry $registry -Create -Confirm:$false
 
-            $hashBefore = Get-TestRegistryHash
+            $hashBefore = Get-TestRegistryHash -Path (Get-TestRegistryPath)
 
             {
                 Invoke-TestRegistrySave `
                     -Registry $registry -Create -Confirm:$false
             } | Should -Throw '*registry already exists*'
 
-            Get-TestRegistryHash |
+            Get-TestRegistryHash -Path (Get-TestRegistryPath) |
                 Should -BeExactly $hashBefore
         }
 
@@ -518,14 +506,14 @@ Describe 'Save-ABCertificateRegistry' -Skip:$IsWindows {
 
         It 'Allows saving an unchanged valid registry' {
 
-            $hashBefore = Get-TestRegistryHash
+            $hashBefore = Get-TestRegistryHash -Path (Get-TestRegistryPath)
 
             $registry = Invoke-TestRegistryImport
 
             Invoke-TestRegistrySave `
                 -Registry $registry -Confirm:$false
 
-            Get-TestRegistryHash |
+            Get-TestRegistryHash -Path (Get-TestRegistryPath) |
                 Should -BeExactly $hashBefore
         }
     }
@@ -679,7 +667,7 @@ Describe 'Save-ABCertificateRegistry' -Skip:$IsWindows {
             Invoke-TestRegistrySave `
                 -Registry $registry -Create -Confirm:$false
 
-            $hashBefore = Get-TestRegistryHash
+            $hashBefore = Get-TestRegistryHash -Path (Get-TestRegistryPath)
 
             $registry.SchemaVersion = 2
 
@@ -688,7 +676,7 @@ Describe 'Save-ABCertificateRegistry' -Skip:$IsWindows {
                     -Registry $registry -Confirm:$false
             } | Should -Throw '*Unsupported certificate registry schema version*'
 
-            Get-TestRegistryHash |
+            Get-TestRegistryHash -Path (Get-TestRegistryPath) |
                 Should -BeExactly $hashBefore
 
             Get-TestTemporaryFileCount | Should -Be 0
@@ -718,7 +706,7 @@ Describe 'Save-ABCertificateRegistry' -Skip:$IsWindows {
 
         It 'Rejects decreasing NextSerial' {
 
-            $hashBefore = Get-TestRegistryHash
+            $hashBefore = Get-TestRegistryHash -Path (Get-TestRegistryPath)
 
             $registry = Invoke-TestRegistryImport
 
@@ -729,13 +717,13 @@ Describe 'Save-ABCertificateRegistry' -Skip:$IsWindows {
                     -Registry $registry -Confirm:$false
             } | Should -Throw '*NextSerial must not decrease*'
 
-            Get-TestRegistryHash |
+            Get-TestRegistryHash -Path (Get-TestRegistryPath) |
                 Should -BeExactly $hashBefore
         }
 
         It 'Rejects removing existing certificate records' {
 
-            $hashBefore = Get-TestRegistryHash
+            $hashBefore = Get-TestRegistryHash -Path (Get-TestRegistryPath)
 
             $registry = Invoke-TestRegistryImport
 
@@ -746,7 +734,7 @@ Describe 'Save-ABCertificateRegistry' -Skip:$IsWindows {
                     -Registry $registry -Confirm:$false
             } | Should -Throw '*Existing certificate records must not be removed*'
 
-            Get-TestRegistryHash |
+            Get-TestRegistryHash -Path (Get-TestRegistryPath) |
                 Should -BeExactly $hashBefore
         }
 
@@ -785,7 +773,7 @@ Describe 'Save-ABCertificateRegistry' -Skip:$IsWindows {
             }
         ) {
 
-            $hashBefore = Get-TestRegistryHash
+            $hashBefore = Get-TestRegistryHash -Path (Get-TestRegistryPath)
 
             $registry = Invoke-TestRegistryImport
 
@@ -796,7 +784,7 @@ Describe 'Save-ABCertificateRegistry' -Skip:$IsWindows {
                     -Registry $registry -Confirm:$false
             } | Should -Throw '*Existing certificate records must not be modified*'
 
-            Get-TestRegistryHash |
+            Get-TestRegistryHash -Path (Get-TestRegistryPath) |
                 Should -BeExactly $hashBefore
 
             Get-TestTemporaryFileCount | Should -Be 0
@@ -804,7 +792,7 @@ Describe 'Save-ABCertificateRegistry' -Skip:$IsWindows {
 
         It 'Rejects replacing an existing serial with another serial' {
 
-            $hashBefore = Get-TestRegistryHash
+            $hashBefore = Get-TestRegistryHash -Path (Get-TestRegistryPath)
 
             $registry = Invoke-TestRegistryImport
 
@@ -815,7 +803,7 @@ Describe 'Save-ABCertificateRegistry' -Skip:$IsWindows {
                     -Registry $registry -Confirm:$false
             } | Should -Throw '*Existing certificate records must not be removed*'
 
-            Get-TestRegistryHash |
+            Get-TestRegistryHash -Path (Get-TestRegistryPath) |
                 Should -BeExactly $hashBefore
         }
     }
@@ -937,7 +925,7 @@ Describe 'Save-ABCertificateRegistry' -Skip:$IsWindows {
             Invoke-TestRegistrySave `
                 -Registry $registry -Create -Confirm:$false
 
-            $hashBefore = Get-TestRegistryHash
+            $hashBefore = Get-TestRegistryHash -Path (Get-TestRegistryPath)
 
             $path = Get-TestRegistryPath
 
@@ -955,7 +943,7 @@ Describe 'Save-ABCertificateRegistry' -Skip:$IsWindows {
                         -Registry $registry -Confirm:$false
                 } | Should -Throw '*0600 permissions*'
 
-                Get-TestRegistryHash |
+                Get-TestRegistryHash -Path (Get-TestRegistryPath) |
                     Should -BeExactly $hashBefore
 
                 [int](
@@ -1059,14 +1047,14 @@ Describe 'Save-ABCertificateRegistry' -Skip:$IsWindows {
 
             Set-Content @contentParams
 
-            $hashBefore = Get-TestRegistryHash
+            $hashBefore = Get-TestRegistryHash -Path (Get-TestRegistryPath)
 
             {
                 Invoke-TestRegistrySave `
                     -Registry $registry -Confirm:$false
             } | Should -Throw '*invalid JSON*'
 
-            Get-TestRegistryHash |
+            Get-TestRegistryHash -Path (Get-TestRegistryPath) |
                 Should -BeExactly $hashBefore
 
             Get-TestTemporaryFileCount | Should -Be 0
@@ -1136,7 +1124,7 @@ Describe 'Save-ABCertificateRegistry' -Skip:$IsWindows {
             Invoke-TestRegistrySave `
                 -Registry $registry -Create -Confirm:$false
 
-            $hashBefore = Get-TestRegistryHash
+            $hashBefore = Get-TestRegistryHash -Path (Get-TestRegistryPath)
 
             Mock -CommandName Get-Content `
                 -ModuleName AccessBroker `
@@ -1154,7 +1142,7 @@ Describe 'Save-ABCertificateRegistry' -Skip:$IsWindows {
                     -Registry $registry -Confirm:$false
             } | Should -Throw '*Simulated temporary registry read failure*'
 
-            Get-TestRegistryHash |
+            Get-TestRegistryHash -Path (Get-TestRegistryPath) |
                 Should -BeExactly $hashBefore
 
             Get-TestTemporaryFileCount | Should -Be 0
@@ -1167,7 +1155,7 @@ Describe 'Save-ABCertificateRegistry' -Skip:$IsWindows {
             Invoke-TestRegistrySave `
                 -Registry $registry -Create -Confirm:$false
 
-            $hashBefore = Get-TestRegistryHash
+            $hashBefore = Get-TestRegistryHash -Path (Get-TestRegistryPath)
 
             Mock -CommandName Get-Content `
                 -ModuleName AccessBroker `
@@ -1185,7 +1173,7 @@ Describe 'Save-ABCertificateRegistry' -Skip:$IsWindows {
                     -Registry $registry -Confirm:$false
             } | Should -Throw '*temporary registry content does not match*'
 
-            Get-TestRegistryHash |
+            Get-TestRegistryHash -Path (Get-TestRegistryPath) |
                 Should -BeExactly $hashBefore
 
             Get-TestTemporaryFileCount | Should -Be 0
@@ -1232,7 +1220,7 @@ Describe 'Save-ABCertificateRegistry' -Skip:$IsWindows {
             Invoke-TestRegistrySave `
                 -Registry $registry -Create -Confirm:$false
 
-            $hashBefore = Get-TestRegistryHash
+            $hashBefore = Get-TestRegistryHash -Path (Get-TestRegistryPath)
 
             $registry.NextSerial = [long]2
 
@@ -1241,7 +1229,7 @@ Describe 'Save-ABCertificateRegistry' -Skip:$IsWindows {
                 -Simulate `
                 -Confirm:$false
 
-            Get-TestRegistryHash |
+            Get-TestRegistryHash -Path (Get-TestRegistryPath) |
                 Should -BeExactly $hashBefore
 
             Get-TestTemporaryFileCount | Should -Be 0

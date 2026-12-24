@@ -8,6 +8,7 @@ BeforeAll {
 
     . (Join-Path $privatePath 'Get-ABPublicKeyFingerprint.ps1')
 
+    . (Join-Path $privatePath 'Assert-ABTransportServer.ps1')
     . (Join-Path $privatePath 'Get-ABVerifiedHostKey.ps1')
 
     # Use a public test key without any operational credentials.

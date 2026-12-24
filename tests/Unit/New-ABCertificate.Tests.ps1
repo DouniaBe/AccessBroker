@@ -59,16 +59,7 @@ BeforeAll {
         Get-ChildItem @request
     }
 
-    function Get-TestRegistryHash {
-
-        $request = @{
-            LiteralPath = $testState.Paths.RegistryFilePath
-            Algorithm   = 'SHA256'
-            ErrorAction = 'Stop'
-        }
-
-        (Get-FileHash @request).Hash
-    }
+    . (Join-Path $PSScriptRoot '../Helpers/Get-TestRegistryHash.ps1')
 }
 
 Describe 'New-ABCertificate' -Skip:$IsWindows {
@@ -482,7 +473,7 @@ Describe 'New-ABCertificate' -Skip:$IsWindows {
                     throw 'Simulated policy rejection.'
                 }
 
-            $before = Get-TestRegistryHash
+            $before = Get-TestRegistryHash -Path $testState.Paths.RegistryFilePath
 
             $request = $testState.Request
 
@@ -490,7 +481,7 @@ Describe 'New-ABCertificate' -Skip:$IsWindows {
                 New-ABCertificate @request
             } | Should -Throw '*Simulated policy rejection*'
 
-            Get-TestRegistryHash | Should -BeExactly $before
+            Get-TestRegistryHash -Path $testState.Paths.RegistryFilePath | Should -BeExactly $before
 
             (Get-TestRegistry).NextSerial | Should -Be 1
         }
@@ -1045,7 +1036,7 @@ Describe 'New-ABCertificate' -Skip:$IsWindows {
 
         It 'does not modify the registry in WhatIf mode' {
 
-            $before = Get-TestRegistryHash
+            $before = Get-TestRegistryHash -Path $testState.Paths.RegistryFilePath
 
             $request = $testState.Request
 
@@ -1053,7 +1044,7 @@ Describe 'New-ABCertificate' -Skip:$IsWindows {
 
             $null = New-ABCertificate @request
 
-            Get-TestRegistryHash | Should -BeExactly $before
+            Get-TestRegistryHash -Path $testState.Paths.RegistryFilePath | Should -BeExactly $before
         }
 
         It 'does not create an issuance workspace in WhatIf mode' {

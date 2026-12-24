@@ -206,18 +206,7 @@ BeforeAll {
         }
     }
 
-    function Get-TestRegistryHash {
-        [CmdletBinding()]
-        param ()
-
-        $hashParams = @{
-            LiteralPath = Get-TestRegistryPath
-            Algorithm   = 'SHA256'
-            ErrorAction = 'Stop'
-        }
-
-        return (Get-FileHash @hashParams).Hash
-    }
+    . (Join-Path $PSScriptRoot '../Helpers/Get-TestRegistryHash.ps1')
 
     function Get-TestCertificateRecord {
         [CmdletBinding()]
@@ -546,14 +535,14 @@ Describe 'Request-ABCertificateSerial' -Skip:$IsWindows {
 
             $null = Invoke-TestSerialRequest
 
-            $hashBefore = Get-TestRegistryHash
+            $hashBefore = Get-TestRegistryHash -Path (Get-TestRegistryPath)
 
             {
                 Invoke-TestSerialRequest
 
             } | Should -Throw '*certificate serial number range is exhausted*'
 
-            Get-TestRegistryHash |
+            Get-TestRegistryHash -Path (Get-TestRegistryPath) |
                 Should -BeExactly $hashBefore
         }
     }
@@ -579,12 +568,12 @@ Describe 'Request-ABCertificateSerial' -Skip:$IsWindows {
                 -Content '{invalid-json' `
                 -Confirm:$false
 
-            $hashBefore = Get-TestRegistryHash
+            $hashBefore = Get-TestRegistryHash -Path (Get-TestRegistryPath)
 
             { Invoke-TestSerialRequest } |
                 Should -Throw '*invalid JSON*'
 
-            Get-TestRegistryHash |
+            Get-TestRegistryHash -Path (Get-TestRegistryPath) |
                 Should -BeExactly $hashBefore
         }
 
@@ -596,12 +585,12 @@ Describe 'Request-ABCertificateSerial' -Skip:$IsWindows {
                 -Content $content `
                 -Confirm:$false
 
-            $hashBefore = Get-TestRegistryHash
+            $hashBefore = Get-TestRegistryHash -Path (Get-TestRegistryPath)
 
             { Invoke-TestSerialRequest } |
                 Should -Throw '*NextSerial must be a positive integer*'
 
-            Get-TestRegistryHash |
+            Get-TestRegistryHash -Path (Get-TestRegistryPath) |
                 Should -BeExactly $hashBefore
         }
 
@@ -618,12 +607,12 @@ Describe 'Request-ABCertificateSerial' -Skip:$IsWindows {
 
             try {
 
-                $hashBefore = Get-TestRegistryHash
+                $hashBefore = Get-TestRegistryHash -Path (Get-TestRegistryPath)
 
                 { Invoke-TestSerialRequest } |
                     Should -Throw '*registry must have 0600 permissions*'
 
-                Get-TestRegistryHash |
+                Get-TestRegistryHash -Path (Get-TestRegistryPath) |
                     Should -BeExactly $hashBefore
 
                 $actualMode = [int](
@@ -738,7 +727,7 @@ Describe 'Request-ABCertificateSerial' -Skip:$IsWindows {
 
             Initialize-TestRegistry -InitialSerial 6
 
-            $hashBefore = Get-TestRegistryHash
+            $hashBefore = Get-TestRegistryHash -Path (Get-TestRegistryPath)
 
             Mock -CommandName Save-ABCertificateRegistry `
                 -ModuleName AccessBroker `
@@ -765,7 +754,7 @@ Describe 'Request-ABCertificateSerial' -Skip:$IsWindows {
                 -Times 1 `
                 -Exactly
 
-            Get-TestRegistryHash |
+            Get-TestRegistryHash -Path (Get-TestRegistryPath) |
                 Should -BeExactly $hashBefore
 
             $registry = Invoke-TestRegistryImport
@@ -804,7 +793,7 @@ Describe 'Request-ABCertificateSerial' -Skip:$IsWindows {
 
             Initialize-TestRegistry -InitialSerial 6
 
-            $hashBefore = Get-TestRegistryHash
+            $hashBefore = Get-TestRegistryHash -Path (Get-TestRegistryPath)
 
             $lock = Invoke-TestRegistryLock
 
@@ -815,7 +804,7 @@ Describe 'Request-ABCertificateSerial' -Skip:$IsWindows {
 
                 } | Should -Throw '*Unable to acquire the registry lock*'
 
-                Get-TestRegistryHash |
+                Get-TestRegistryHash -Path (Get-TestRegistryPath) |
                     Should -BeExactly $hashBefore
 
                 $registry = Invoke-TestRegistryImport
@@ -850,11 +839,11 @@ Describe 'Request-ABCertificateSerial' -Skip:$IsWindows {
 
             Initialize-TestRegistry -InitialSerial 6
 
-            $hashBefore = Get-TestRegistryHash
+            $hashBefore = Get-TestRegistryHash -Path (Get-TestRegistryPath)
 
             $null = Invoke-TestSerialRequest -Simulate
 
-            Get-TestRegistryHash |
+            Get-TestRegistryHash -Path (Get-TestRegistryPath) |
                 Should -BeExactly $hashBefore
 
             $registry = Invoke-TestRegistryImport

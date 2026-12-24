@@ -1,9 +1,9 @@
 
 # AccessBroker – Architecture
 
-**Version:** 0.1 | **Status:** Initial architecture (To-Be)
+**Version:** 0.2 | **Status:** Partially implemented architecture
 
-This living document describes the intended design, not completed functionality. Implementation and test findings will refine the architecture without changing the approved MVP. The final version will describe the as-built system.
+This living document describes the approved architecture and its current implementation status. Sections describing incomplete workflows remain To-Be designs. Implementation and test findings refine the architecture without changing the approved MVP.
 
 ## 1. Purpose and Scope
 
@@ -146,7 +146,7 @@ Administrative and validation private keys remain separately controlled by the a
 
 ### 4.1 Public interface
 
-All commands below are planned interfaces. Required parameters are listed separately from optional parameters. `RuntimePath` defaults to the protected runtime directory where applicable.
+The following table describes the intended public interface. Five public commands have been implemented; Invoke-ABDeployment remains planned. Consult Get-Help for the current implemented parameter contracts. Required parameters are listed separately from optional parameters. `RuntimePath` defaults to the protected runtime directory where applicable.
 
 | Command | Required parameters | Optional parameters | Output |
 |---|---|---|---|
@@ -165,7 +165,7 @@ Commands use approved PowerShell verbs, `[CmdletBinding()]`, parameter validatio
 
 Invalid global inputs stop the operation. Target-specific failures return structured results. Native command exit codes and error output are explicitly evaluated; a successful process exit alone is not proof of certificate authentication.
 
-Illustrative usage (not executable until implementation is complete):
+Illustrative end-state usage (deployment examples remain planned; verify implemented command parameters using Get-Help):
 
 ```powershell
 New-ABCertificateAuthority
@@ -520,11 +520,11 @@ Link each approved MVP requirement to its implementation, applicable tests and s
 
 | Design area | Current status |
 |---|---|
-| Public interface and data contracts | Proposed; implementation pending |
-| CA signing and agent compatibility | Technical investigation and proof of concept pending |
-| Real deployment and recovery | Integration validation pending |
-| Runspace initialization and concurrency | Proof of concept and scale tests pending |
-| Pester and security validation | Planned; no completed MVP test results claimed |
+| Public interface and data contracts | Policy, CA, certificate registry and inventory commands implemented; deployment interface pending |
+| CA signing and agent compatibility | Certificate authority and signing implemented and unit tested; remaining deployment authentication scenarios require integration validation |
+| Real deployment and recovery | Real SSH preflight, host key verification, SCP transfer, platform detection and sudo validation tested; automated configuration rollout and recovery pending |
+| Runspace initialization and concurrency | Parallel deployment orchestration and large-scale validation pending |
+| Pester and security validation | Phase 6 baseline: 1,869 passing Pester unit tests; complete MVP validation pending |
 
 Simulation evaluates orchestration, not production network throughput or compatibility with untested distributions.
 

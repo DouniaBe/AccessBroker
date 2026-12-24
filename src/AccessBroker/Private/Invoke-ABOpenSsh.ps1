@@ -113,7 +113,6 @@ function Invoke-ABOpenSsh {
     [CmdletBinding()]
     [OutputType([pscustomobject])]
     param (
-
         [Parameter(Mandatory)]
         [ValidateNotNull()]
         [pscustomobject]$Server,
@@ -153,84 +152,8 @@ function Invoke-ABOpenSsh {
 
     #region Validate server information
 
-    $requiredProperties = @(
-        'Host'
-        'Port'
-        'AdminUser'
-        'KeyPath'
-    )
-
-    foreach ($propertyName in $requiredProperties) {
-
-        if ($null -eq $Server.PSObject.Properties[$propertyName]) {
-
-            throw "Server is missing the required property '$propertyName'."
-        }
-    }
-
-    if (
-        $Server.Host -isnot [string] -or
-        [string]::IsNullOrWhiteSpace($Server.Host)
-    ) {
-        throw 'Server must contain a valid host.'
-    }
-
+    Assert-ABTransportServer -Server $Server -ErrorAction Stop
     $serverHost = $Server.Host
-
-    # Restrict the destination to a hostname or IP address.
-    # Do not accept SSH URIs, user prefixes or command options.
-
-    if ($serverHost.Contains(':')) {
-
-        [System.Net.IPAddress]$ipAddress = $null
-
-        if (
-            $serverHost -cnotmatch '\A[0-9A-Fa-f:.]+\z' -or
-            -not (
-                [System.Net.IPAddress]::TryParse(
-                    $serverHost,
-                    [ref]$ipAddress
-                )
-            ) -or
-            $ipAddress.AddressFamily -ne
-                [System.Net.Sockets.AddressFamily]::InterNetworkV6
-        ) {
-            throw 'Server contains an invalid IPv6 address.'
-        }
-
-    }
-    else {
-
-        if (
-            $serverHost -cnotmatch
-                '\A[A-Za-z0-9][A-Za-z0-9.-]{0,253}\z'
-        ) {
-            throw 'Server contains an invalid SSH destination.'
-        }
-    }
-
-    if (
-        $Server.Port -isnot [int] -or
-        $Server.Port -lt 1 -or
-        $Server.Port -gt 65535
-    ) {
-        throw 'Server port must be an integer between 1 and 65535.'
-    }
-
-    if (
-        $Server.AdminUser -isnot [string] -or
-        $Server.AdminUser -cnotmatch
-            '\A[A-Za-z0-9][A-Za-z0-9_.-]*\z'
-    ) {
-        throw 'Server contains an invalid administrative user name.'
-    }
-
-    if (
-        $Server.KeyPath -isnot [string] -or
-        [string]::IsNullOrWhiteSpace($Server.KeyPath)
-    ) {
-        throw 'Server must contain an SSH identity file path.'
-    }
 
     #endregion
 
@@ -242,7 +165,6 @@ function Invoke-ABOpenSsh {
     }
 
     foreach ($fileName in $sshFiles.Keys) {
-
         $filePath = $sshFiles[$fileName]
 
         if (
@@ -252,7 +174,6 @@ function Invoke-ABOpenSsh {
         }
 
         if (-not [System.IO.File]::Exists($filePath)) {
-
             throw "$fileName does not exist or is not accessible."
         }
     }
@@ -263,9 +184,7 @@ function Invoke-ABOpenSsh {
     # Normalize Windows path separators for SSH configuration.
 
     if ($IsWindows) {
-
         $identityPath = $identityPath.Replace('\', '/')
-
         $trustedHostsPath = $trustedHostsPath.Replace('\', '/')
     }
 
@@ -275,12 +194,10 @@ function Invoke-ABOpenSsh {
     $unsupportedPathPattern = '["\\%$\p{Cc}]'
 
     if ($identityPath -cmatch $unsupportedPathPattern) {
-
         throw 'IdentityFile contains unsupported SSH path characters.'
     }
 
     if ($trustedHostsPath -cmatch $unsupportedPathPattern) {
-
         throw 'UserKnownHostsFile contains unsupported SSH path characters.'
     }
 
@@ -289,11 +206,9 @@ function Invoke-ABOpenSsh {
     #region Validate action-specific parameters
 
     $isFileTransfer = $Action -eq 'CopyFile'
-
     $transferSource = $null
 
     if (-not $isFileTransfer) {
-
         if (
             $PSBoundParameters.ContainsKey('LocalPath') -or
             $PSBoundParameters.ContainsKey('RemotePath')
@@ -302,38 +217,13 @@ function Invoke-ABOpenSsh {
         }
     }
     else {
-
-        if (
-            [string]::IsNullOrWhiteSpace($LocalPath) -or
-            [string]::IsNullOrWhiteSpace($RemotePath)
-        ) {
-            throw 'CopyFile requires both LocalPath and RemotePath.'
+        $pathParams = @{
+            LocalPath   = $LocalPath
+            RemotePath  = $RemotePath
+            ErrorAction = 'Stop'
         }
 
-        # Only permit unique temporary deployment filenames.
-        # Absolute paths, directory traversal, shell characters
-        # and arbitrary remote destinations are not accepted.
-
-        $remotePathPattern = (
-            '\Aaccessbroker-stage-[a-f0-9]{32}\.' +
-            '(?:pub|conf|principals|txt)\z'
-        )
-
-        if ($RemotePath -cnotmatch $remotePathPattern) {
-
-            throw 'RemotePath must be a valid temporary deployment filename.'
-        }
-
-        if (
-            -not [System.IO.Path]::IsPathFullyQualified($LocalPath)
-        ) {
-            throw 'LocalPath must use an absolute file system path.'
-        }
-
-        if ($LocalPath -cmatch '\p{Cc}') {
-
-            throw 'LocalPath contains unsupported control characters.'
-        }
+        Assert-ABTransportFilePath @pathParams
 
         $itemParams = @{
             LiteralPath = $LocalPath
@@ -344,7 +234,6 @@ function Invoke-ABOpenSsh {
         $localFile = Get-Item @itemParams
 
         if ($localFile -isnot [System.IO.FileInfo]) {
-
             throw 'LocalPath must refer to a regular file.'
         }
 
@@ -364,7 +253,6 @@ function Invoke-ABOpenSsh {
         # named pipes before attempting to read their content.
 
         if ($IsLinux -or $IsMacOS) {
-
             $testCommandParams = @{
                 Name        = 'test'
                 CommandType = 'Application'
@@ -393,7 +281,6 @@ function Invoke-ABOpenSsh {
         $maximumFileSize = 1MB
 
         if ($localFile.Length -gt $maximumFileSize) {
-
             throw 'The deployment file exceeds the supported size limit.'
         }
 
@@ -401,12 +288,9 @@ function Invoke-ABOpenSsh {
         # selected as a deployment file.
 
         $sourceComparison = if ($IsWindows -or $IsMacOS) {
-
             [System.StringComparison]::OrdinalIgnoreCase
-
         }
         else {
-
             [System.StringComparison]::Ordinal
         }
 
@@ -425,13 +309,11 @@ function Invoke-ABOpenSsh {
         # Reject binary files and recognizable private keys.
 
         try {
-
             $fileBytes = [System.IO.File]::ReadAllBytes(
                 $transferSource
             )
 
             if ($fileBytes.Length -gt $maximumFileSize) {
-
                 throw 'Deployment file exceeds the supported size limit.'
             }
 
@@ -441,10 +323,8 @@ function Invoke-ABOpenSsh {
             )
 
             $fileContent = $utf8Encoding.GetString($fileBytes)
-
         }
         catch {
-
             throw 'The deployment file must be a readable UTF-8 text file.'
         }
 
@@ -470,12 +350,9 @@ function Invoke-ABOpenSsh {
     #region Select OpenSSH application
 
     $applicationName = if ($isFileTransfer) {
-
         'scp'
-
     }
     else {
-
         'ssh'
     }
 
@@ -506,15 +383,12 @@ function Invoke-ABOpenSsh {
     )
 
     if ($isFileTransfer) {
-
         # SCP batch mode prevents interactive prompts.
         # The default SFTP transfer protocol is retained.
 
         $baseArguments += '-B'
-
     }
     else {
-
         # Disable terminal allocation and SSH standard input.
 
         $baseArguments += @(
@@ -596,17 +470,13 @@ function Invoke-ABOpenSsh {
     #region Construct action-specific arguments
 
     if ($isFileTransfer) {
-
         # IPv6 SCP destination addresses must be bracketed
         # to distinguish the address from the remote path.
 
         $destinationHost = if ($serverHost.Contains(':')) {
-
             '[{0}]' -f $serverHost
-
         }
         else {
-
             $serverHost
         }
 
@@ -623,16 +493,12 @@ function Invoke-ABOpenSsh {
         $actionArguments = @(
             '-P'
             ([string]$Server.Port)
-
             '--'
-
             $transferSource
             $remoteDestination
         )
-
     }
     else {
-
         # Only predefined commands may be executed.
         #
         # Sudo commands use absolute executable paths,
@@ -642,29 +508,23 @@ function Invoke-ABOpenSsh {
         # across supported Linux distributions.
 
         $remoteCommand = switch ($Action) {
-
             'TestConnection' {
-
                 'true'
             }
 
             'GetPlatform' {
-
                 'cat /etc/os-release'
             }
 
             'GetSudoPolicy' {
-
                 'LC_ALL=C /usr/bin/sudo -n -k -l'
             }
 
             'ValidateSudo' {
-
                 'LC_ALL=C /usr/bin/sudo -n -k -u root -- /usr/local/sbin/accessbroker-deploy validate'
             }
 
             'ProbeSudoDenied' {
-
                 # The identity command does not modify
                 # the remote system if unexpectedly permitted.
 
@@ -672,7 +532,6 @@ function Invoke-ABOpenSsh {
             }
 
             'ProbeSudoInvalidArguments' {
-
                 # Extra arguments must not be accepted by
                 # the restricted deployment authorization.
 
@@ -683,12 +542,9 @@ function Invoke-ABOpenSsh {
         $actionArguments = @(
             '-l'
             $Server.AdminUser
-
             '-p'
             ([string]$Server.Port)
-
             '--'
-
             $serverHost
             $remoteCommand
         )
@@ -717,7 +573,6 @@ function Invoke-ABOpenSsh {
     #region Return structured transport result
 
     return [pscustomobject][ordered]@{
-
         Transport      = 'OpenSsh'
         Host           = $serverHost
         Port           = $Server.Port

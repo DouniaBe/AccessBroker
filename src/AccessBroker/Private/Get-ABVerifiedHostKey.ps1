@@ -82,84 +82,19 @@ function Get-ABVerifiedHostKey {
         [Parameter()]
         [ValidateRange(1, 60)]
         [int]$TimeoutSeconds = 15
-
     )
 
     #region Validate server information
 
-    $requiredProperties = @(
-        'Host'
-        'Port'
-    )
-
-    foreach ($propertyName in $requiredProperties) {
-
-        if ($null -eq $Server.PSObject.Properties[$propertyName]) {
-
-            throw "Server is missing the required property '$propertyName'."
-
-        }
-
+    $serverParams = @{
+        Server       = $Server
+        EndpointOnly = $true
+        ErrorAction  = 'Stop'
     }
 
-    if (
-        $Server.Host -isnot [string] -or
-        [string]::IsNullOrWhiteSpace($Server.Host)
-    ) {
-
-        throw 'Server must contain a valid host.'
-
-    }
+    Assert-ABTransportServer @serverParams
 
     $serverHost = $Server.Host
-
-    # Apply the same destination restrictions as the
-    # OpenSSH transport adapter.
-
-    if ($serverHost.Contains(':')) {
-
-        [System.Net.IPAddress]$ipAddress = $null
-
-        if (
-            $serverHost -cnotmatch '\A[0-9A-Fa-f:.]+\z' -or
-            -not (
-                [System.Net.IPAddress]::TryParse(
-                    $serverHost,
-                    [ref]$ipAddress
-                )
-            ) -or
-            $ipAddress.AddressFamily -ne
-                [System.Net.Sockets.AddressFamily]::InterNetworkV6
-        ) {
-
-            throw 'Server contains an invalid IPv6 address.'
-
-        }
-
-    }
-    else {
-
-        if (
-            $serverHost -cnotmatch
-                '\A[A-Za-z0-9][A-Za-z0-9.-]{0,253}\z'
-        ) {
-
-            throw 'Server contains an invalid SSH destination.'
-
-        }
-
-    }
-
-    if (
-        $Server.Port -isnot [int] -or
-        $Server.Port -lt 1 -or
-        $Server.Port -gt 65535
-    ) {
-
-        throw 'Server port must be an integer between 1 and 65535.'
-
-    }
-
     $serverPort = $Server.Port
 
     #endregion
@@ -173,9 +108,7 @@ function Get-ABVerifiedHostKey {
         '\ASHA256:[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]\z'
 
     if ($ExpectedFingerprint -cnotmatch $fingerprintPattern) {
-
         throw 'ExpectedFingerprint must be a valid OpenSSH SHA256 fingerprint.'
-
     }
 
     #endregion
@@ -188,38 +121,26 @@ function Get-ABVerifiedHostKey {
     # non-standard SSH ports.
 
     $hostIdentifier = if ($serverPort -eq 22) {
-
         $serverHost
-
     }
     else {
-
         '[{0}]:{1}' -f $serverHost, $serverPort
-
     }
 
     # Restrict the received key to the requested algorithm.
 
     $keyTypePattern = switch ($requestedKeyType) {
-
         'ed25519' {
-
             '\Assh-ed25519\z'
-
         }
 
         'rsa' {
-
             '\Assh-rsa\z'
-
         }
 
         'ecdsa' {
-
             '\Aecdsa-sha2-nistp(?:256|384|521)\z'
-
         }
-
     }
 
     #endregion
@@ -243,7 +164,6 @@ function Get-ABVerifiedHostKey {
     # Its output is not trusted until verification succeeds.
 
     $scanArguments = @(
-
         '-T'
         [string]$TimeoutSeconds
 
@@ -255,7 +175,6 @@ function Get-ABVerifiedHostKey {
 
         '--'
         $serverHost
-
     )
 
     $processParams = @{
@@ -267,18 +186,14 @@ function Get-ABVerifiedHostKey {
     $scanResult = Invoke-ABNativeProcess @processParams
 
     if ($scanResult.TimedOut) {
-
         throw 'SSH host key retrieval timed out.'
-
     }
 
     if (
         -not $scanResult.Success -or
         $scanResult.ExitCode -ne 0
     ) {
-
         throw 'OpenSSH could not retrieve the server host key.'
-
     }
 
     #endregion
@@ -291,40 +206,29 @@ function Get-ABVerifiedHostKey {
             $scanResult.StandardOutput
         )
     ) {
-
         throw 'OpenSSH returned no host key.'
-
     }
 
     if ($scanResult.StandardOutput.Length -gt 65536) {
-
         throw 'The host key response exceeds the supported size limit.'
-
     }
 
     # Ignore empty lines and OpenSSH informational comments.
     # Never include these comments in the resulting entry.
 
     $keyLines = @(
-
         $scanResult.StandardOutput -split '\r?\n' |
-
             Where-Object {
-
                 -not [string]::IsNullOrWhiteSpace($_) -and
                 -not $_.StartsWith('#')
-
             }
-
     )
 
     # Fail closed when multiple or missing key records
     # make the response ambiguous.
 
     if ($keyLines.Count -ne 1) {
-
         throw 'OpenSSH must return exactly one host key record.'
-
     }
 
     $hostKeyPattern =
@@ -336,15 +240,11 @@ function Get-ABVerifiedHostKey {
     )
 
     if (-not $keyMatch.Success) {
-
         throw 'OpenSSH returned an invalid host key record.'
-
     }
 
     $returnedHost = $keyMatch.Groups['Host'].Value
-
     $returnedKeyType = $keyMatch.Groups['KeyType'].Value
-
     $returnedKeyData = $keyMatch.Groups['KeyData'].Value
 
     # Ensure the response belongs to the requested
@@ -357,36 +257,26 @@ function Get-ABVerifiedHostKey {
             [System.StringComparison]::OrdinalIgnoreCase
         )
     ) {
-
         throw 'The host key response does not match the requested destination.'
-
     }
 
     if ($returnedKeyType -cnotmatch $keyTypePattern) {
-
         throw 'The received host key does not match the requested algorithm.'
-
     }
 
     # Verify that the key data contains valid Base64.
 
     try {
-
         $decodedKey = [Convert]::FromBase64String(
             $returnedKeyData
         )
-
     }
     catch [System.FormatException] {
-
         throw 'The received host key contains invalid Base64 data.'
-
     }
 
     if ($decodedKey.Length -eq 0) {
-
         throw 'The received host key contains no key data.'
-
     }
 
     # Require canonical Base64 to avoid accepting
@@ -396,9 +286,7 @@ function Get-ABVerifiedHostKey {
         [Convert]::ToBase64String($decodedKey) -cne
             $returnedKeyData
     ) {
-
         throw 'The received host key contains non-canonical Base64 data.'
-
     }
 
     #endregion
@@ -409,11 +297,9 @@ function Get-ABVerifiedHostKey {
     # of implementing a second fingerprint calculation.
 
     $temporaryDirectory = $null
-
     $temporaryKeyPath = $null
 
     try {
-
         # Create an isolated temporary directory.
         # On Unix, CreateTempSubdirectory uses mode 0700.
 
@@ -447,29 +333,22 @@ function Get-ABVerifiedHostKey {
 
         $actualFingerprint =
             Get-ABPublicKeyFingerprint @fingerprintParams
-
     }
     finally {
-
         # Remove temporary files even when validation fails.
 
         if (
             $null -ne $temporaryKeyPath -and
             [System.IO.File]::Exists($temporaryKeyPath)
         ) {
-
             [System.IO.File]::Delete(
                 $temporaryKeyPath
             )
-
         }
 
         if ($null -ne $temporaryDirectory) {
-
             $temporaryDirectory.Delete($false)
-
         }
-
     }
 
     #endregion
@@ -480,9 +359,7 @@ function Get-ABVerifiedHostKey {
         $actualFingerprint -isnot [string] -or
         $actualFingerprint -cnotmatch $fingerprintPattern
     ) {
-
         throw 'Host key validation returned an invalid SHA256 fingerprint.'
-
     }
 
     # Fingerprints must be compared using case-sensitive
@@ -495,9 +372,7 @@ function Get-ABVerifiedHostKey {
             [System.StringComparison]::Ordinal
         )
     ) {
-
         throw 'The server host key fingerprint does not match the trusted fingerprint.'
-
     }
 
     #endregion
@@ -518,16 +393,13 @@ function Get-ABVerifiedHostKey {
     #region Return structured verification result
 
     return [pscustomobject][ordered]@{
-
         Host            = $serverHost
         Port            = $serverPort
         KeyType         = $returnedKeyType
         Fingerprint     = $actualFingerprint
         KnownHostsEntry = $knownHostsEntry
         Verified        = $true
-
     }
 
     #endregion
-
 }
