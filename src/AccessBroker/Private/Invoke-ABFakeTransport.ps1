@@ -8,14 +8,24 @@ function Invoke-ABFakeTransport {
         Provides deterministic transport responses without
         starting native processes or connecting to remote servers.
 
+        Supports connectivity checks, platform identification,
+        deployment file transfers and restricted sudo checks.
+
         Supports successful execution and predefined failure
         scenarios to test orchestration, error handling and
         large-scale deployment workflows.
 
         Returns the same result structure as Invoke-ABOpenSsh.
 
-        Simulated platform information and execution durations
-        are test data and do not represent actual remote systems.
+        Simulated platform information, permission listings and
+        execution durations are test data and do not represent
+        actual remote systems.
+
+        Simulated file transfers validate the supplied path
+        parameters but do not read, create or transfer files.
+
+        Under the default sudo scenario, the approved validation
+        command succeeds and forbidden sudo probes are refused.
 
     .PARAMETER Server
         A validated inventory server object containing Host,
@@ -27,8 +37,13 @@ function Invoke-ABFakeTransport {
     .PARAMETER Scenario
         The predefined transport behavior to simulate.
 
+        SudoPolicyTooBroad is supported only by GetSudoPolicy.
+
+        SudoProbeAllowed is supported only by the two sudo
+        rejection probes.
+
     .PARAMETER Platform
-        The simulated Linux distribution returned by GetPlatform.
+        The simulated Linux distribution used by the transport.
 
     .PARAMETER TimeoutSeconds
         The overall execution timeout represented by the
@@ -37,6 +52,15 @@ function Invoke-ABFakeTransport {
     .PARAMETER ConnectTimeoutSeconds
         The configured connection timeout. Accepted for
         compatibility with the real transport interface.
+
+    .PARAMETER LocalPath
+        Absolute simulated source file path.
+        Required only for CopyFile.
+
+    .PARAMETER RemotePath
+        Simulated temporary deployment filename relative
+        to the administrative user's home directory.
+        Required only for CopyFile.
 
     .OUTPUTS
         System.Management.Automation.PSCustomObject
@@ -68,6 +92,28 @@ function Invoke-ABFakeTransport {
             -TimeoutSeconds 10
 
         Simulates a process timeout without waiting ten seconds.
+
+    .EXAMPLE
+        $transferParams = @{
+            Server     = $server
+            Action     = 'CopyFile'
+            LocalPath  = '/tmp/ca_key.pub'
+            RemotePath = 'accessbroker-stage-{0}.pub' -f (
+                [guid]::NewGuid().ToString('N')
+            )
+        }
+
+        Invoke-ABFakeTransport @transferParams
+
+        Simulates a successful file transfer.
+
+    .EXAMPLE
+        Invoke-ABFakeTransport -Server $server `
+            -Action GetSudoPolicy `
+            -Scenario SudoPolicyTooBroad
+
+        Simulates a successful policy query that reveals
+        unrestricted passwordless sudo permissions.
     #>
 
     [CmdletBinding()]
@@ -79,7 +125,15 @@ function Invoke-ABFakeTransport {
         [pscustomobject]$Server,
 
         [Parameter(Mandatory)]
-        [ValidateSet('TestConnection', 'GetPlatform')]
+        [ValidateSet(
+            'TestConnection',
+            'GetPlatform',
+            'CopyFile',
+            'GetSudoPolicy',
+            'ValidateSudo',
+            'ProbeSudoDenied',
+            'ProbeSudoInvalidArguments'
+        )]
         [string]$Action,
 
         [Parameter()]
@@ -90,7 +144,9 @@ function Invoke-ABFakeTransport {
             'HostKeyFailure',
             'ChangedHostKey',
             'RemoteCommandFailure',
-            'Timeout'
+            'Timeout',
+            'SudoPolicyTooBroad',
+            'SudoProbeAllowed'
         )]
         [string]$Scenario = 'Success',
 
@@ -104,8 +160,15 @@ function Invoke-ABFakeTransport {
 
         [Parameter()]
         [ValidateRange(1, 60)]
-        [int]$ConnectTimeoutSeconds = 10
+        [int]$ConnectTimeoutSeconds = 10,
 
+        [Parameter()]
+        [ValidateNotNullOrEmpty()]
+        [string]$LocalPath,
+
+        [Parameter()]
+        [ValidateNotNullOrEmpty()]
+        [string]$RemotePath
     )
 
     #region Validate server information
@@ -122,18 +185,14 @@ function Invoke-ABFakeTransport {
         if ($null -eq $Server.PSObject.Properties[$propertyName]) {
 
             throw "Server is missing the required property '$propertyName'."
-
         }
-
     }
 
     if (
         $Server.Host -isnot [string] -or
         [string]::IsNullOrWhiteSpace($Server.Host)
     ) {
-
         throw 'Server must contain a valid host.'
-
     }
 
     $serverHost = $Server.Host
@@ -156,9 +215,7 @@ function Invoke-ABFakeTransport {
             $ipAddress.AddressFamily -ne
                 [System.Net.Sockets.AddressFamily]::InterNetworkV6
         ) {
-
             throw 'Server contains an invalid IPv6 address.'
-
         }
 
     }
@@ -168,11 +225,8 @@ function Invoke-ABFakeTransport {
             $serverHost -cnotmatch
                 '\A[A-Za-z0-9][A-Za-z0-9.-]{0,253}\z'
         ) {
-
             throw 'Server contains an invalid SSH destination.'
-
         }
-
     }
 
     if (
@@ -180,9 +234,7 @@ function Invoke-ABFakeTransport {
         $Server.Port -lt 1 -or
         $Server.Port -gt 65535
     ) {
-
         throw 'Server port must be an integer between 1 and 65535.'
-
     }
 
     if (
@@ -190,23 +242,88 @@ function Invoke-ABFakeTransport {
         $Server.AdminUser -cnotmatch
             '\A[A-Za-z0-9][A-Za-z0-9_.-]*\z'
     ) {
-
         throw 'Server contains an invalid administrative user name.'
-
     }
 
     if (
         $Server.KeyPath -isnot [string] -or
         [string]::IsNullOrWhiteSpace($Server.KeyPath)
     ) {
-
         throw 'Server must contain an SSH identity file path.'
-
     }
 
     # The fake transport never opens or validates the contents
-    # of SSH identity files. Actual authentication is tested
-    # through the real transport.
+    # of SSH identity files.
+
+    #endregion
+
+    #region Validate action-specific parameters
+
+    $isFileTransfer = $Action -eq 'CopyFile'
+
+    if (-not $isFileTransfer) {
+
+        if (
+            $PSBoundParameters.ContainsKey('LocalPath') -or
+            $PSBoundParameters.ContainsKey('RemotePath')
+        ) {
+            throw 'LocalPath and RemotePath are only supported by CopyFile.'
+        }
+    }
+    else {
+
+        if (
+            [string]::IsNullOrWhiteSpace($LocalPath) -or
+            [string]::IsNullOrWhiteSpace($RemotePath)
+        ) {
+            throw 'CopyFile requires both LocalPath and RemotePath.'
+        }
+
+        $remotePathPattern = (
+            '\Aaccessbroker-stage-[a-f0-9]{32}\.' +
+            '(?:pub|conf|principals|txt)\z'
+        )
+
+        if ($RemotePath -cnotmatch $remotePathPattern) {
+
+            throw 'RemotePath must be a valid temporary deployment filename.'
+        }
+
+        if (
+            -not [System.IO.Path]::IsPathFullyQualified($LocalPath)
+        ) {
+            throw 'LocalPath must use an absolute file system path.'
+        }
+
+        if ($LocalPath -cmatch '\p{Cc}') {
+
+            throw 'LocalPath contains unsupported control characters.'
+        }
+
+        # No local file existence or content checks are
+        # performed in simulation mode.
+    }
+
+    #endregion
+
+    #region Validate scenario compatibility
+
+    if (
+        $Scenario -eq 'SudoPolicyTooBroad' -and
+        $Action -ne 'GetSudoPolicy'
+    ) {
+        throw 'SudoPolicyTooBroad is only supported by GetSudoPolicy.'
+    }
+
+    if (
+        $Scenario -eq 'SudoProbeAllowed' -and
+        $Action -notin @(
+            'ProbeSudoDenied'
+            'ProbeSudoInvalidArguments'
+        )
+    ) {
+        throw 'SudoProbeAllowed is only supported by sudo rejection probes.'
+    }
 
     #endregion
 
@@ -229,7 +346,6 @@ function Invoke-ABFakeTransport {
         StandardError  = ''
         TimedOut       = $false
         DurationMs     = 0
-
     }
 
     #endregion
@@ -241,19 +357,14 @@ function Invoke-ABFakeTransport {
         'Success' {
 
             $result.Success = $true
-
             $result.ExitCode = 0
-
             $result.DurationMs = 25
 
             switch ($Action) {
 
                 'TestConnection' {
 
-                    # The remote true command produces no output.
-
                     $result.StandardOutput = ''
-
                 }
 
                 'GetPlatform' {
@@ -268,7 +379,6 @@ ID=ubuntu
 ID_LIKE=debian
 VERSION_ID="24.04"
 '@
-
                         }
 
                         'AlmaLinux' {
@@ -279,15 +389,74 @@ ID=almalinux
 ID_LIKE="rhel centos fedora"
 VERSION_ID="9"
 '@
-
                         }
-
                     }
-
                 }
 
-            }
+                'CopyFile' {
 
+                    $result.StandardOutput = ''
+                }
+
+                'GetSudoPolicy' {
+
+                    # Model password-based administrative
+                    # access separately from the restricted
+                    # passwordless deployment permission.
+
+                    $passwordRule = if ($Platform -eq 'Ubuntu') {
+
+                        '    (ALL : ALL) ALL'
+
+                    }
+                    else {
+
+                        '    (ALL) ALL'
+                    }
+
+                    $result.StandardOutput = @(
+                        (
+                            'User {0} may run the following commands on {1}:' -f
+                            $Server.AdminUser,
+                            $serverHost
+                        )
+
+                        $passwordRule
+
+                        '    (root) NOPASSWD: /usr/local/sbin/accessbroker-deploy validate'
+                    ) -join "`n"
+                }
+
+                'ValidateSudo' {
+
+                    $result.StandardOutput = (
+                        'SSH configuration is valid.'
+                    )
+                }
+
+                'ProbeSudoDenied' {
+
+                    # Under a correctly restricted policy,
+                    # this command must fail.
+
+                    $result.Success = $false
+                    $result.ExitCode = 1
+
+                    $result.StandardError = (
+                        'sudo: a password is required'
+                    )
+                }
+
+                'ProbeSudoInvalidArguments' {
+
+                    $result.Success = $false
+                    $result.ExitCode = 1
+
+                    $result.StandardError = (
+                        'sudo: a password is required'
+                    )
+                }
+            }
         }
 
         'ConnectionFailure' {
@@ -296,12 +465,11 @@ VERSION_ID="9"
 
             $result.StandardError = (
                 'ssh: connect to host {0} port {1}: Connection refused' -f
-                    $serverHost,
-                    $Server.Port
+                $serverHost,
+                $Server.Port
             )
 
             $result.DurationMs = 50
-
         }
 
         'AuthenticationFailure' {
@@ -310,12 +478,11 @@ VERSION_ID="9"
 
             $result.StandardError = (
                 '{0}@{1}: Permission denied (publickey).' -f
-                    $Server.AdminUser,
-                    $serverHost
+                $Server.AdminUser,
+                $serverHost
             )
 
             $result.DurationMs = 75
-
         }
 
         'HostKeyFailure' {
@@ -325,7 +492,6 @@ VERSION_ID="9"
             $result.StandardError = 'Host key verification failed.'
 
             $result.DurationMs = 50
-
         }
 
         'ChangedHostKey' {
@@ -337,31 +503,90 @@ VERSION_ID="9"
             )
 
             $result.DurationMs = 50
-
         }
 
         'RemoteCommandFailure' {
 
             $result.ExitCode = 1
 
-            $result.StandardError = 'Remote command execution failed.'
+            if ($isFileTransfer) {
+
+                $result.StandardError = 'SCP file transfer failed.'
+
+            }
+            else {
+
+                $result.StandardError = 'Remote command execution failed.'
+            }
 
             $result.DurationMs = 100
-
         }
 
         'Timeout' {
 
             $result.TimedOut = $true
-
             $result.ExitCode = $null
 
-            $result.StandardError = 'SSH process execution timed out.'
+            if ($isFileTransfer) {
+
+                $result.StandardError = 'SCP process execution timed out.'
+
+            }
+            else {
+
+                $result.StandardError = 'SSH process execution timed out.'
+            }
 
             $result.DurationMs = $TimeoutSeconds * 1000
-
         }
 
+        'SudoPolicyTooBroad' {
+
+            # The policy query itself succeeds, but the
+            # returned permissions are unsafe.
+
+            $result.Success = $true
+            $result.ExitCode = 0
+            $result.DurationMs = 25
+
+            $result.StandardOutput = @(
+
+                (
+                    'User {0} may run the following commands on {1}:' -f
+                    $Server.AdminUser,
+                    $serverHost
+                )
+
+                '    (root) NOPASSWD: ALL'
+
+                '    (root) NOPASSWD: /usr/local/sbin/accessbroker-deploy validate'
+
+            ) -join "`n"
+        }
+
+        'SudoProbeAllowed' {
+
+            # Simulate a forbidden command being
+            # unexpectedly permitted.
+
+            $result.Success = $true
+            $result.ExitCode = 0
+            $result.DurationMs = 25
+
+            if ($Action -eq 'ProbeSudoDenied') {
+
+                $result.StandardOutput = (
+                    'uid=0(root) gid=0(root)'
+                )
+
+            }
+            else {
+
+                $result.StandardOutput = (
+                    'SSH configuration is valid.'
+                )
+            }
+        }
     }
 
     # A connection timeout is represented by the overall timeout
@@ -373,10 +598,19 @@ VERSION_ID="9"
         $effectiveConnectTimeout -eq $TimeoutSeconds
     ) {
 
-        $result.StandardError = (
-            'SSH connection or process execution timed out.'
-        )
+        if ($isFileTransfer) {
 
+            $result.StandardError = (
+                'SSH connection or SCP process execution timed out.'
+            )
+
+        }
+        else {
+
+            $result.StandardError = (
+                'SSH connection or process execution timed out.'
+            )
+        }
     }
 
     #endregion
@@ -386,5 +620,4 @@ VERSION_ID="9"
     return [pscustomobject]$result
 
     #endregion
-
 }

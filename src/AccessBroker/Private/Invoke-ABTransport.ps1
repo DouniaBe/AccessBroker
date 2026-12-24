@@ -8,14 +8,18 @@ function Invoke-ABTransport {
         Provides a common interface for real OpenSSH communication
         and simulated server communication.
 
+        Supports administrative connectivity checks, operating
+        system identification, deployment file transfers and
+        restricted sudo capability checks.
+
         Delegates execution to the selected transport implementation
         and returns its structured result without modification.
 
         The transport must be explicitly selected. A failed real
         transport operation never falls back to simulated execution.
 
-        Transport-specific parameters are validated before
-        delegating the requested action.
+        Transport-specific and action-specific parameters are
+        validated before delegating the requested action.
 
     .PARAMETER Server
         A validated inventory server object.
@@ -26,7 +30,7 @@ function Invoke-ABTransport {
     .PARAMETER Transport
         The transport implementation to use.
 
-        OpenSsh performs real SSH communication.
+        OpenSsh performs real SSH communication and file transfers.
         Fake returns simulated transport responses.
 
     .PARAMETER KnownHostsPath
@@ -50,6 +54,15 @@ function Invoke-ABTransport {
 
     .PARAMETER ConnectTimeoutSeconds
         SSH connection establishment timeout in seconds.
+
+    .PARAMETER LocalPath
+        Absolute path to a local deployment file.
+        Required only for CopyFile.
+
+    .PARAMETER RemotePath
+        Temporary deployment filename relative to the remote
+        administrative user's home directory.
+        Required only for CopyFile.
 
     .OUTPUTS
         System.Management.Automation.PSCustomObject
@@ -89,6 +102,62 @@ function Invoke-ABTransport {
         Invoke-ABTransport @transportParams
 
         Simulates an SSH authentication failure.
+
+    .EXAMPLE
+        $transportParams = @{
+            Server         = $server
+            Action         = 'CopyFile'
+            Transport      = 'OpenSsh'
+            KnownHostsPath = $runtimePaths.KnownHostsPath
+            LocalPath      = '/tmp/ca_key.pub'
+            RemotePath     = 'accessbroker-stage-{0}.pub' -f (
+                [guid]::NewGuid().ToString('N')
+            )
+        }
+
+        Invoke-ABTransport @transportParams
+
+        Performs a real deployment file transfer.
+
+    .EXAMPLE
+        $transportParams = @{
+            Server     = $server
+            Action     = 'CopyFile'
+            Transport  = 'Fake'
+            LocalPath  = '/tmp/ca_key.pub'
+            RemotePath = 'accessbroker-stage-{0}.pub' -f (
+                [guid]::NewGuid().ToString('N')
+            )
+            Scenario   = 'RemoteCommandFailure'
+        }
+
+        Invoke-ABTransport @transportParams
+
+        Simulates a failed file transfer.
+
+    .EXAMPLE
+        $transportParams = @{
+            Server         = $server
+            Action         = 'ValidateSudo'
+            Transport      = 'OpenSsh'
+            KnownHostsPath = $runtimePaths.KnownHostsPath
+        }
+
+        Invoke-ABTransport @transportParams
+
+        Executes the approved remote sudo validation.
+
+    .EXAMPLE
+        $transportParams = @{
+            Server    = $server
+            Action    = 'GetSudoPolicy'
+            Transport = 'Fake'
+            Scenario  = 'SudoPolicyTooBroad'
+        }
+
+        Invoke-ABTransport @transportParams
+
+        Simulates a broad passwordless sudo policy.
     #>
 
     [CmdletBinding()]
@@ -100,7 +169,15 @@ function Invoke-ABTransport {
         [pscustomobject]$Server,
 
         [Parameter(Mandatory)]
-        [ValidateSet('TestConnection', 'GetPlatform')]
+        [ValidateSet(
+            'TestConnection',
+            'GetPlatform',
+            'CopyFile',
+            'GetSudoPolicy',
+            'ValidateSudo',
+            'ProbeSudoDenied',
+            'ProbeSudoInvalidArguments'
+        )]
         [string]$Action,
 
         [Parameter(Mandatory)]
@@ -119,7 +196,9 @@ function Invoke-ABTransport {
             'HostKeyFailure',
             'ChangedHostKey',
             'RemoteCommandFailure',
-            'Timeout'
+            'Timeout',
+            'SudoPolicyTooBroad',
+            'SudoProbeAllowed'
         )]
         [string]$Scenario = 'Success',
 
@@ -133,17 +212,57 @@ function Invoke-ABTransport {
 
         [Parameter()]
         [ValidateRange(1, 60)]
-        [int]$ConnectTimeoutSeconds = 10
+        [int]$ConnectTimeoutSeconds = 10,
 
+        [Parameter()]
+        [ValidateNotNullOrEmpty()]
+        [string]$LocalPath,
+
+        [Parameter()]
+        [ValidateNotNullOrEmpty()]
+        [string]$RemotePath
     )
 
     #region Prepare common transport parameters
 
     $transportParams = @{
+
         Server                = $Server
         Action                = $Action
         TimeoutSeconds        = $TimeoutSeconds
         ConnectTimeoutSeconds = $ConnectTimeoutSeconds
+    }
+
+    #endregion
+
+    #region Validate action-specific parameters
+
+    if ($Action -eq 'CopyFile') {
+
+        if (
+            [string]::IsNullOrWhiteSpace($LocalPath) -or
+            [string]::IsNullOrWhiteSpace($RemotePath)
+        ) {
+            throw 'CopyFile requires both LocalPath and RemotePath.'
+        }
+
+        # Forward deployment paths only for file transfers.
+        # Detailed path validation belongs to the selected
+        # transport implementation.
+
+        $transportParams.LocalPath = $LocalPath
+
+        $transportParams.RemotePath = $RemotePath
+
+    }
+    else {
+
+        if (
+            $PSBoundParameters.ContainsKey('LocalPath') -or
+            $PSBoundParameters.ContainsKey('RemotePath')
+        ) {
+            throw 'LocalPath and RemotePath are only supported by CopyFile.'
+        }
     }
 
     #endregion
@@ -160,13 +279,11 @@ function Invoke-ABTransport {
             if ($PSBoundParameters.ContainsKey('Scenario')) {
 
                 throw 'Scenario is only supported by Fake transport.'
-
             }
 
             if ($PSBoundParameters.ContainsKey('Platform')) {
 
                 throw 'Platform is only supported by Fake transport.'
-
             }
 
             # Real SSH communication requires an explicit
@@ -175,15 +292,12 @@ function Invoke-ABTransport {
             if (
                 [string]::IsNullOrWhiteSpace($KnownHostsPath)
             ) {
-
                 throw 'KnownHostsPath is required for OpenSsh transport.'
-
             }
 
             $transportParams.KnownHostsPath = $KnownHostsPath
 
             return Invoke-ABOpenSsh @transportParams
-
         }
 
         'Fake' {
@@ -194,7 +308,6 @@ function Invoke-ABTransport {
             if ($PSBoundParameters.ContainsKey('KnownHostsPath')) {
 
                 throw 'KnownHostsPath is only supported by OpenSsh transport.'
-
             }
 
             $transportParams.Scenario = $Scenario
@@ -202,17 +315,13 @@ function Invoke-ABTransport {
             $transportParams.Platform = $Platform
 
             return Invoke-ABFakeTransport @transportParams
-
         }
 
         default {
 
             throw 'Unsupported transport implementation.'
-
         }
-
     }
 
     #endregion
-
 }
