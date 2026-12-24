@@ -1,51 +1,40 @@
 function Test-ABInventory {
-
     <#
     .SYNOPSIS
         Validates an AccessBroker server inventory.
 
     .DESCRIPTION
-        Checks whether a CSV server inventory satisfies
-        the supported inventory format and references
-        valid server groups in an AccessBroker policy.
+        Validates CSV inventory records against the AccessBroker
+        policy and returns valid targets, invalid targets,
+        errors, warnings and inventory summary information.
 
-        Returns a structured validation result containing
-        the inventory status, server count, server group
-        count, errors and warnings.
+        IsValid is true only when the complete inventory is valid.
 
-        This command is read-only. It does not initialize
-        runtime storage, issue certificates, establish SSH
-        connections or modify local or remote configuration.
+        Invalid individual records are reported separately.
+        Fatal inventory errors prevent deployment of all targets.
+
+        Simulated transport does not require existing SSH keys.
+
+        This command is read-only and does not establish
+        SSH connections.
 
     .PARAMETER InventoryPath
-        Path to the CSV file containing the server inventory.
+        Path to the CSV inventory file.
 
     .PARAMETER PolicyPath
         Path to the AccessBroker PSD1 policy file.
 
-    .OUTPUTS
-        System.Management.Automation.PSCustomObject
+    .PARAMETER TransportMode
+        Selects real or simulated transport validation.
 
     .EXAMPLE
-        Test-ABInventory -InventoryPath './config/Inventory.csv' `
-            -PolicyPath './config/Policy.psd1'
-
-        Validates the server inventory against its policy.
+        Test-ABInventory -InventoryPath './Inventory.csv' `
+            -PolicyPath './Policy.psd1'
 
     .EXAMPLE
-        $result = Test-ABInventory `
-            -InventoryPath './config/Inventory.csv' `
-            -PolicyPath './config/Policy.psd1'
-
-        if ($result.IsValid) {
-            $result.ServerCount
-        }
-        else {
-            $result.Errors
-        }
-
-        Uses the structured result to determine whether
-        the inventory is valid before starting deployment.
+        Test-ABInventory -InventoryPath './Inventory.csv' `
+            -PolicyPath './Policy.psd1' `
+            -TransportMode Simulated
     #>
 
     [CmdletBinding()]
@@ -57,10 +46,12 @@ function Test-ABInventory {
 
         [Parameter(Mandatory)]
         [ValidateNotNullOrEmpty()]
-        [string]$PolicyPath
-    )
+        [string]$PolicyPath,
 
-    #region Initialize validation result
+        [Parameter()]
+        [ValidateSet('Real', 'Simulated')]
+        [string]$TransportMode = 'Real'
+    )
 
     $result = [ordered]@{
         InventoryPath    = $InventoryPath
@@ -68,56 +59,59 @@ function Test-ABInventory {
         IsValid          = $false
         ServerCount      = 0
         ServerGroupCount = 0
+        ValidTargets     = @()
+        InvalidTargets   = @()
         Errors           = @()
         Warnings         = @()
     }
 
-    #endregion
-
-    #region Import and validate inventory
-
     $inventoryParams = @{
         InventoryPath = $InventoryPath
         PolicyPath    = $PolicyPath
+        TransportMode = $TransportMode
+        Detailed      = $true
         ErrorAction   = 'Stop'
     }
 
     try {
 
-        # Reuse the internal inventory validator to ensure
-        # that validation and deployment apply the same rules.
+        $inventory = Import-ABInventory @inventoryParams
 
-        $servers = @(
-            Import-ABInventory @inventoryParams
+        $result.ValidTargets = @($inventory.ValidTargets)
+        $result.InvalidTargets = @($inventory.InvalidTargets)
+
+        $result.Errors = @(
+            foreach ($target in $result.InvalidTargets) {
+                $target.ErrorMessage
+            }
         )
 
-        $serverCount = $servers.Count
+        $result.IsValid = (
+            $result.InvalidTargets.Count -eq 0 -and
+            $result.ValidTargets.Count -gt 0
+        )
 
-        $serverGroupCount = @(
-            $servers |
-                Select-Object -ExpandProperty Group -Unique
-        ).Count
+        # Preserve the existing complete-inventory summary.
 
-        # Populate summary information only after the
-        # complete inventory has been imported successfully.
+        if ($result.IsValid) {
 
-        $result.ServerCount = $serverCount
-        $result.ServerGroupCount = $serverGroupCount
-        $result.IsValid = $true
+            $result.ServerCount = $result.ValidTargets.Count
+
+            $result.ServerGroupCount = @(
+                $result.ValidTargets |
+                    Select-Object -ExpandProperty Group -Unique
+            ).Count
+        }
     }
     catch {
 
-        # Return structured validation errors without
-        # continuing with remote deployment activities.
+        # Fatal inventory errors must never expose deployable targets.
 
+        $result.IsValid = $false
+        $result.ValidTargets = @()
+        $result.InvalidTargets = @()
         $result.Errors = @($_.Exception.Message)
     }
 
-    #endregion
-
-    #region Return structured result
-
     return [pscustomobject]$result
-
-    #endregion
 }

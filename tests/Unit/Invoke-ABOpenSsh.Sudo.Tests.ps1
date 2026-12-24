@@ -70,6 +70,260 @@ Describe 'Invoke-ABOpenSsh sudo actions' {
         }
     }
 
+    Context 'Certificate login and deployment cleanup' {
+
+        It 'Should restrict authentication to the supplied certificate' {
+
+            $script:validationCertificatePath = Join-Path `
+                $TestDrive 'validation-cert.pub'
+
+            [System.IO.File]::WriteAllText(
+                $script:validationCertificatePath,
+                'ssh-ed25519-cert-v01@openssh.com AAAA'
+            )
+
+            $params = $script:sudoParams.Clone()
+            $params.Action = 'TestCertificateLogin'
+            $params.CertificatePath = $script:validationCertificatePath
+
+            $result = Invoke-ABOpenSsh @params
+
+            $result.Success | Should -BeTrue
+
+            Should -Invoke Invoke-ABNativeProcess `
+                -Times 1 `
+                -Exactly `
+                -Scope It `
+                -ParameterFilter {
+
+                    $certificateOption = (
+                        'IdentityFile="{0}"' -f
+                        $script:validationCertificatePath
+                    )
+
+                    $ArgumentList -contains $certificateOption -and
+                    @($ArgumentList | Where-Object {
+                        $_ -like 'IdentityFile=*'
+                    }).Count -eq 1 -and
+                    @($ArgumentList | Where-Object {
+                        $_ -like 'CertificateFile=*'
+                    }).Count -eq 0 -and
+                    $ArgumentList -contains 'PubkeyAcceptedAlgorithms=ssh-ed25519-cert-v01@openssh.com' -and
+                    $ArgumentList -contains 'ControlPath=none' -and
+                    $ArgumentList -contains 'PasswordAuthentication=no' -and
+                    $ArgumentList -contains 'KbdInteractiveAuthentication=no'
+                }
+        }
+
+        It 'Should reject an unexpected companion certificate' {
+
+            $certificatePath = Join-Path `
+                $TestDrive 'companion-validation.pub'
+
+            [System.IO.File]::WriteAllText(
+                $certificatePath,
+                'ssh-ed25519-cert-v01@openssh.com AAAA'
+            )
+
+            [System.IO.File]::WriteAllText(
+                "$certificatePath-cert.pub",
+                'ssh-ed25519-cert-v01@openssh.com BBBB'
+            )
+
+            $params = $script:sudoParams.Clone()
+            $params.Action = 'TestCertificateLogin'
+            $params.CertificatePath = $certificatePath
+
+            { Invoke-ABOpenSsh @params } |
+                Should -Throw '*companion certificate*'
+        }
+
+        It 'Should remove only the two deployment staging files' {
+
+            $params = $script:sudoParams.Clone()
+            $params.Action = 'RemoveDeploymentFiles'
+            $params.DeploymentId = '0123456789abcdef0123456789abcdef'
+
+            $result = Invoke-ABOpenSsh @params
+
+            $result.Success | Should -BeTrue
+
+            Should -Invoke Invoke-ABNativeProcess `
+                -Times 1 `
+                -Exactly `
+                -Scope It `
+                -ParameterFilter {
+                    $ArgumentList[-1] -ceq (
+                        '/usr/bin/rm -f -- ' +
+                        'accessbroker-stage-0123456789abcdef0123456789abcdef.pub ' +
+                        'accessbroker-stage-0123456789abcdef0123456789abcdef.principals'
+                    )
+                }
+        }
+    }
+
+    Context 'Recovery connection actions' {
+
+        BeforeEach {
+
+            $script:controlDirectory = Join-Path '/tmp' (
+                'ab-{0}' -f [guid]::NewGuid().ToString('N')
+            )
+
+            $null = [System.IO.Directory]::CreateDirectory(
+                $script:controlDirectory,
+                [System.IO.UnixFileMode]448
+            )
+
+            $script:controlPath = Join-Path `
+                $script:controlDirectory 'control'
+        }
+
+        AfterEach {
+
+            Remove-Item `
+                -LiteralPath $script:controlDirectory `
+                -ErrorAction Stop
+        }
+
+        It 'Should construct recovery arguments for <ActionName>' -ForEach @(
+            @{
+                ActionName = 'StartRecoveryConnection'
+                ExpectedArguments = @('ControlMaster=yes', '-N', '-f')
+            }
+            @{
+                ActionName = 'CheckRecoveryConnection'
+                ExpectedArguments = @('ControlMaster=no', '-O', 'check')
+            }
+            @{
+                ActionName = 'CloseRecoveryConnection'
+                ExpectedArguments = @('ControlMaster=no', '-O', 'exit')
+            }
+            @{
+                ActionName = 'ValidateSudo'
+                ExpectedArguments = @(
+                    'ControlMaster=no'
+                    'ProxyCommand=/usr/bin/false'
+                )
+            }
+            @{
+                ActionName = 'ApplyDeployment'
+                ExpectedArguments = @(
+                    'ControlMaster=no'
+                    'ProxyCommand=/usr/bin/false'
+                    'LC_ALL=C /usr/bin/sudo -n -k -u root -- /usr/local/sbin/accessbroker-deploy apply 0123456789abcdef0123456789abcdef'
+                )
+            }
+        ) {
+
+            $params = $script:sudoParams.Clone()
+            $params.Action = $ActionName
+            $params.ControlPath = $script:controlPath
+
+            if ($ActionName -eq 'ApplyDeployment') {
+                $params.DeploymentId = '0123456789abcdef0123456789abcdef'
+            }
+
+            $script:expectedRecoveryArguments = @(
+                $ExpectedArguments
+                "ControlPath=$script:controlPath"
+            )
+
+            $result = Invoke-ABOpenSsh @params
+
+            $result.Success | Should -BeTrue
+
+            Should -Invoke Invoke-ABNativeProcess `
+                -Times 1 `
+                -Exactly `
+                -Scope It `
+                -ParameterFilter {
+
+                    $missing = @(
+                        $script:expectedRecoveryArguments |
+                            Where-Object {
+                                $_ -cnotin $ArgumentList
+                            }
+                    )
+
+                    $missing.Count -eq 0
+                }
+        }
+    }
+
+    Context 'Deployment actions' {
+
+        It 'Should execute the fixed helper command for <ActionName>' -ForEach @(
+            @{ ActionName = 'PrepareDeployment'; Verb = 'prepare' }
+            @{ ActionName = 'ApplyDeployment'; Verb = 'apply' }
+            @{ ActionName = 'RollbackDeployment'; Verb = 'rollback' }
+            @{ ActionName = 'CompleteDeployment'; Verb = 'complete' }
+        ) {
+            $params = $script:sudoParams.Clone()
+            $params.Action = $ActionName
+            $params.DeploymentId = '0123456789abcdef0123456789abcdef'
+
+            $script:expectedDeploymentCommand = (
+                'LC_ALL=C /usr/bin/sudo -n -k -u root -- /usr/local/sbin/accessbroker-deploy {0} {1}' -f
+                $Verb, $params.DeploymentId
+            )
+
+            $result = Invoke-ABOpenSsh @params
+
+            $result.Success | Should -BeTrue
+            $result.Action | Should -BeExactly $ActionName
+
+            Should -Invoke Invoke-ABNativeProcess `
+                -Times 1 `
+                -Exactly `
+                -Scope It `
+                -ParameterFilter {
+                    $ArgumentList[-1] -ceq $script:expectedDeploymentCommand
+                }
+        }
+
+        It 'Should reject invalid deployment input: <Case>' -ForEach @(
+            @{
+                Case = 'Missing identifier'
+                Identifier = $null
+                ActionName = 'PrepareDeployment'
+            }
+            @{
+                Case = 'Short identifier'
+                Identifier = 'abcdef'
+                ActionName = 'ApplyDeployment'
+            }
+            @{
+                Case = 'Uppercase identifier'
+                Identifier = '0123456789ABCDEF0123456789ABCDEF'
+                ActionName = 'ApplyDeployment'
+            }
+            @{
+                Case = 'Unexpected shell characters'
+                Identifier = 'invalid;id'
+                ActionName = 'RollbackDeployment'
+            }
+            @{
+                Case = 'Unrelated action'
+                Identifier = '0123456789abcdef0123456789abcdef'
+                ActionName = 'ValidateSudo'
+            }
+        ) {
+            $params = $script:sudoParams.Clone()
+            $params.Action = $ActionName
+
+            if ($null -ne $Identifier) {
+                $params.DeploymentId = $Identifier
+            }
+
+            { Invoke-ABOpenSsh @params } |
+                Should -Throw '*DeploymentId*'
+
+            Should -Invoke Invoke-ABNativeProcess `
+                -Times 0 -Exactly -Scope It
+        }
+    }
+
     Context 'Approved sudo commands' {
 
         It 'Should execute only the predefined command for <RemoteAction>' -ForEach @(

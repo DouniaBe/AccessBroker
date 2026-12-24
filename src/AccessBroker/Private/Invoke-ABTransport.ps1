@@ -64,6 +64,17 @@ function Invoke-ABTransport {
         administrative user's home directory.
         Required only for CopyFile.
 
+    .PARAMETER CertificatePath
+        Path to the ED25519 validation certificate.
+        For TestCertificateLogin, the supplied server object
+        identifies the validation account and its private key.
+    .PARAMETER ControlPath
+        Path to the dedicated administrative recovery socket.
+        When supplied, normal remote actions must reuse the
+        existing connection without opening a new connection.
+    .PARAMETER DeploymentId
+        Unique deployment identifier containing 32 lowercase
+        hexadecimal characters. Required for deployment actions.
     .OUTPUTS
         System.Management.Automation.PSCustomObject
 
@@ -176,7 +187,16 @@ function Invoke-ABTransport {
             'GetSudoPolicy',
             'ValidateSudo',
             'ProbeSudoDenied',
-            'ProbeSudoInvalidArguments'
+            'ProbeSudoInvalidArguments',
+            'PrepareDeployment',
+            'ApplyDeployment',
+            'RollbackDeployment',
+            'CompleteDeployment',
+            'StartRecoveryConnection',
+            'CheckRecoveryConnection',
+            'CloseRecoveryConnection',
+            'TestCertificateLogin',
+            'RemoveDeploymentFiles'
         )]
         [string]$Action,
 
@@ -198,6 +218,7 @@ function Invoke-ABTransport {
             'RemoteCommandFailure',
             'Timeout',
             'SudoPolicyTooBroad',
+            'DeploymentSudoPolicy',
             'SudoProbeAllowed'
         )]
         [string]$Scenario = 'Success',
@@ -220,8 +241,74 @@ function Invoke-ABTransport {
 
         [Parameter()]
         [ValidateNotNullOrEmpty()]
-        [string]$RemotePath
+        [string]$RemotePath,
+
+        [Parameter()]
+        [ValidateNotNullOrEmpty()]
+        [string]$DeploymentId,
+
+        [Parameter()]
+        [ValidateNotNullOrEmpty()]
+        [string]$ControlPath,
+
+        [Parameter()]
+        [ValidateNotNullOrEmpty()]
+        [string]$CertificatePath
     )
+
+    $recoveryActions = @(
+        'StartRecoveryConnection'
+        'CheckRecoveryConnection'
+        'CloseRecoveryConnection'
+    )
+
+    if (
+        $Action -in $recoveryActions -and
+        -not $PSBoundParameters.ContainsKey('ControlPath')
+    ) {
+        throw 'ControlPath is required for recovery actions.'
+    }
+
+    if (
+        $PSBoundParameters.ContainsKey('ControlPath') -and
+        $ControlPath -cnotmatch '\A/tmp/ab-[a-f0-9]{32}/control\z'
+    ) {
+        throw 'ControlPath must refer to a dedicated recovery socket.'
+    }
+
+    if ($Action -eq 'TestCertificateLogin') {
+
+        if (
+            [string]::IsNullOrWhiteSpace($CertificatePath) -or
+            -not [System.IO.Path]::IsPathFullyQualified($CertificatePath) -or
+            $CertificatePath -cmatch '["\\%$\p{Cc}]'
+        ) {
+            throw 'CertificatePath must refer to an absolute, supported certificate path.'
+        }
+
+        if ($PSBoundParameters.ContainsKey('ControlPath')) {
+            throw 'ControlPath is not allowed for certificate authentication.'
+        }
+    }
+    elseif ($PSBoundParameters.ContainsKey('CertificatePath')) {
+        throw 'CertificatePath is only supported by TestCertificateLogin.'
+    }
+
+    # Validate the identifier before any deployment operation.
+    if ($Action -in @(
+        'PrepareDeployment'
+        'ApplyDeployment'
+        'RollbackDeployment'
+        'CompleteDeployment'
+        'RemoveDeploymentFiles'
+    )) {
+        if ($DeploymentId -cnotmatch '\A[a-f0-9]{32}\z') {
+            throw 'DeploymentId must contain 32 lowercase hexadecimal characters.'
+        }
+    }
+    elseif ($PSBoundParameters.ContainsKey('DeploymentId')) {
+        throw 'DeploymentId is only supported by deployment actions.'
+    }
 
     #region Prepare common transport parameters
 
@@ -236,6 +323,18 @@ function Invoke-ABTransport {
     #endregion
 
     #region Validate action-specific parameters
+
+    if ($PSBoundParameters.ContainsKey('CertificatePath')) {
+        $transportParams.CertificatePath = $CertificatePath
+    }
+
+    if ($PSBoundParameters.ContainsKey('ControlPath')) {
+        $transportParams.ControlPath = $ControlPath
+    }
+
+    if ($PSBoundParameters.ContainsKey('DeploymentId')) {
+        $transportParams.DeploymentId = $DeploymentId
+    }
 
     if ($Action -eq 'CopyFile') {
 

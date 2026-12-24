@@ -1,7 +1,7 @@
 
 # AccessBroker – Architecture
 
-**Version:** 0.2 | **Status:** Partially implemented architecture
+**Version:** 0.3 | **Status:** Secure sequential deployment implemented
 
 This living document describes the approved architecture and its current implementation status. Sections describing incomplete workflows remain To-Be designs. Implementation and test findings refine the architecture without changing the approved MVP.
 
@@ -146,16 +146,16 @@ Administrative and validation private keys remain separately controlled by the a
 
 ### 4.1 Public interface
 
-The following table describes the intended public interface. Five public commands have been implemented; Invoke-ABDeployment remains planned. Consult Get-Help for the current implemented parameter contracts. Required parameters are listed separately from optional parameters. `RuntimePath` defaults to the protected runtime directory where applicable.
+The following table describes the intended public interface. Six public commands have been implemented, including Invoke-ABDeployment. Parallel deployment remains planned. Consult Get-Help for the current implemented parameter contracts. Required parameters are listed separately from optional parameters. `RuntimePath` defaults to the protected runtime directory where applicable.
 
 | Command | Required parameters | Optional parameters | Output |
 |---|---|---|---|
 | `New-ABCertificateAuthority` | None | RuntimePath | CA public key path, fingerprint and initialization result |
-| `New-ABCertificate` | UserId, PublicKeyPath, Principal, Group, ValidityMinutes, PolicyPath | RuntimePath | Certificate record |
-| `Get-ABCertificate` | None | Serial, UserId, Status, RuntimePath | Certificate records |
+| `New-ABCertificate` | UserName, PublicKeyPath, Principal, Group, ValidityMinutes | RuntimePath, PolicyPath | Certificate record |
+| `Get-ABCertificate` | None | Serial, UserName, Principal, Group, Status, RuntimePath | Certificate records |
 | `Test-ABPolicy` | PolicyPath | None | Validation result with errors and warnings |
 | `Test-ABInventory` | InventoryPath, PolicyPath | TransportMode | Valid targets, invalid targets, errors and warnings |
-| `Invoke-ABDeployment` | InventoryPath, PolicyPath | RuntimePath, ValidationUserId, ValidationKeyPath, ThrottleLimit, TimeoutSeconds, TransportMode | Per-target deployment results |
+| `Invoke-ABDeployment` | InventoryPath, PolicyPath | RuntimePath, ValidationUserName, ValidationAccount, ValidationKeyPath, KnownHostsPath, SimulatedPlatform, TimeoutSeconds, ConnectTimeoutSeconds, TransportMode | Per-target deployment results |
 
 Real deployment requires an explicitly authorized validation identity and corresponding private key for each required group/account test. The proposed validation parameters identify a single identity; if one identity cannot cover the inventory, the implementation must resolve group-specific validation contexts or use separate deployment invocations. It must not bypass policy to create test certificates.
 
@@ -165,12 +165,12 @@ Commands use approved PowerShell verbs, `[CmdletBinding()]`, parameter validatio
 
 Invalid global inputs stop the operation. Target-specific failures return structured results. Native command exit codes and error output are explicitly evaluated; a successful process exit alone is not proof of certificate authentication.
 
-Illustrative end-state usage (deployment examples remain planned; verify implemented command parameters using Get-Help):
+Illustrative current usage (consult Get-Help for the implemented command parameters):
 
 ```powershell
 New-ABCertificateAuthority
 Test-ABPolicy -PolicyPath './Policy.psd1'
-New-ABCertificate -UserId alice -PublicKeyPath './alice.pub' `
+New-ABCertificate -UserName alice -PublicKeyPath './alice.pub' `
     -Principal team-a -Group group-a -ValidityMinutes 30 `
     -PolicyPath './Policy.psd1'
 Get-ABCertificate -Status Active
@@ -178,7 +178,7 @@ Test-ABInventory -InventoryPath './Inventory.csv' -PolicyPath './Policy.psd1'
 Invoke-ABDeployment -InventoryPath './Inventory.csv' `
     -PolicyPath './Policy.psd1' -WhatIf
 $results = Invoke-ABDeployment -InventoryPath './Inventory.simulated.csv' `
-    -PolicyPath './Policy.psd1' -TransportMode Simulated -ThrottleLimit 5
+    -PolicyPath './Policy.psd1' -TransportMode Simulated
 $results | Group-Object Status
 ```
 
@@ -327,6 +327,25 @@ Inspect the generated principal, serial, validity and signing CA before registra
 Load and validate policy and inventory; resolve transport and local prerequisites; determine account/principal mappings; evaluate preview and confirmation. For real execution, prepare authorized validation certificates and the CA public key before starting workers. Build one target-specific context per eligible row, including the host, administrative identity, group mapping, validation identity, timeout and transport mode.
 
 Simulated execution uses controlled responses and must not issue operational certificates, modify the real registry or contact real servers.
+
+### Phase 7 implementation notes
+
+- Public deployment currently processes targets sequentially.
+  ThrottleLimit belongs to the planned parallel implementation.
+- Invalid inventory records are isolated from valid records.
+  Invalid global inputs still stop the entire operation.
+- Validation certificates are prepared per authorized group
+  before server deployment begins.
+- The Linux deployment helper is provided in
+  `remote/accessbroker-deploy`.
+- Host key trust requires prior independent verification.
+- Recovery uses a preserved administrative SSH connection.
+  A failed rollback preserves available recovery access.
+- Real integration validation succeeded on Ubuntu and AlmaLinux.
+- Controlled certificate-login failures on both distributions triggered
+  successful rollback, with matching managed file hashes and
+  restored login checks.
+- Parallel processing and simulated scale validation remain pending.
 
 ### 5.3 Safe per-server deployment
 
@@ -520,11 +539,11 @@ Link each approved MVP requirement to its implementation, applicable tests and s
 
 | Design area | Current status |
 |---|---|
-| Public interface and data contracts | Policy, CA, certificate registry and inventory commands implemented; deployment interface pending |
-| CA signing and agent compatibility | Certificate authority and signing implemented and unit tested; remaining deployment authentication scenarios require integration validation |
-| Real deployment and recovery | Real SSH preflight, host key verification, SCP transfer, platform detection and sudo validation tested; automated configuration rollout and recovery pending |
+| Public interface and data contracts | All six current public commands implemented, including the sequential deployment interface |
+| CA signing and agent compatibility | Certificate authority, signing and agent-assisted certificate authentication implemented and validated on both Linux distributions |
+| Real deployment and recovery | Secure deployment validated on Ubuntu and AlmaLinux; controlled rollback validated on Ubuntu and AlmaLinux |
 | Runspace initialization and concurrency | Parallel deployment orchestration and large-scale validation pending |
-| Pester and security validation | Phase 6 baseline: 1,869 passing Pester unit tests; complete MVP validation pending |
+| Pester and security validation | Phase 7 baseline: 1,946 passing Pester unit tests; parallel and large-scale MVP validation pending |
 
 Simulation evaluates orchestration, not production network throughput or compatibility with untested distributions.
 

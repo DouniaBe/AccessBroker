@@ -65,7 +65,11 @@ Describe 'Test-ABInventory' {
                 [string]$Csv,
 
                 [Parameter()]
-                [string]$PolicyPath
+                [string]$PolicyPath,
+
+                [Parameter()]
+                [ValidateSet('Real', 'Simulated')]
+                [string]$TransportMode = 'Real'
             )
 
             $inventoryPath = Join-Path -Path $TestDrive `
@@ -85,6 +89,7 @@ Describe 'Test-ABInventory' {
             $validationParams = @{
                 InventoryPath = $inventoryPath
                 PolicyPath    = $PolicyPath
+                TransportMode = $TransportMode
             }
 
             Test-ABInventory @validationParams
@@ -198,6 +203,8 @@ server-a.example.invalid,22,abadmin,keys/admin_key,group-a
                 'IsValid'
                 'ServerCount'
                 'ServerGroupCount'
+                'ValidTargets'
+                'InvalidTargets'
                 'Errors'
                 'Warnings'
             )
@@ -235,6 +242,12 @@ server-a.example.invalid,22,abadmin,keys/admin_key,group-a
 
             $result.ServerGroupCount |
                 Should -BeOfType ([int])
+
+            ($result.ValidTargets -is [array]) |
+                Should -BeTrue
+
+            ($result.InvalidTargets -is [array]) |
+                Should -BeTrue
 
             ($result.Errors -is [array]) |
                 Should -BeTrue
@@ -410,6 +423,8 @@ server-c.example.invalid,0,abadmin,keys/admin_key,group-a
                 'IsValid'
                 'ServerCount'
                 'ServerGroupCount'
+                'ValidTargets'
+                'InvalidTargets'
                 'Errors'
                 'Warnings'
             )
@@ -518,11 +533,16 @@ server-a.example.invalid,22,abadmin,keys/admin_key,group-a
             Mock Import-ABInventory {
 
                 [pscustomobject]@{
-                    Host      = 'server-a.example.invalid'
-                    Port      = 22
-                    AdminUser = 'abadmin'
-                    KeyPath   = 'test-key'
-                    Group     = 'group-a'
+                    ValidTargets = @(
+                        [pscustomobject]@{
+                            Host      = 'server-a.example.invalid'
+                            Port      = 22
+                            AdminUser = 'abadmin'
+                            KeyPath   = 'test-key'
+                            Group     = 'group-a'
+                        }
+                    )
+                    InvalidTargets = @()
                 }
             }
 
@@ -544,6 +564,8 @@ server-a.example.invalid,22,abadmin,keys/admin_key,group-a
                 -ParameterFilter {
                     $InventoryPath -eq 'inventory-test.csv' -and
                     $PolicyPath -eq 'policy-test.psd1' -and
+                    $Detailed -and
+                    $TransportMode -eq 'Real' -and
                     $ErrorAction -eq 'Stop'
                 }
         }
@@ -570,6 +592,107 @@ server-a.example.invalid,22,abadmin,keys/admin_key,group-a
             Should -Invoke Import-ABInventory `
                 -Times 1 `
                 -Exactly
+        }
+    }
+
+    Context 'Detailed inventory and simulated transport' {
+
+        It 'Should isolate invalid records and preserve valid targets' {
+
+            $csv = @(
+                'Host,Port,AdminUser,KeyPath,Group'
+                'server-a.example.invalid,0,abadmin,keys/admin_key,group-a'
+                'server-b.example.invalid,22,abadmin,keys/admin_key,group-b'
+                'server-c.example.invalid,22,abadmin,keys/admin_key,unknown-group'
+                'server-d.example.invalid,22,abadmin,keys/admin_key,group-a'
+            ) -join "`n"
+
+            $result = Invoke-ABInventoryValidationTest -Csv $csv
+
+            $result.IsValid | Should -BeFalse
+            $result.ValidTargets.Count | Should -Be 2
+            $result.InvalidTargets.Count | Should -Be 2
+            $result.Errors.Count | Should -Be 2
+
+            $result.ValidTargets[0].Host |
+                Should -BeExactly 'server-b.example.invalid'
+
+            $result.ValidTargets[1].Host |
+                Should -BeExactly 'server-d.example.invalid'
+
+            $result.InvalidTargets[0].RecordNumber |
+                Should -Be 1
+
+            $result.InvalidTargets[1].RecordNumber |
+                Should -Be 3
+        }
+
+        It 'Should validate 100 simulated targets without existing SSH keys' {
+
+            $rows = @(
+                'Host,Port,AdminUser,KeyPath,Group'
+
+                foreach ($number in 1..100) {
+                    'server-{0}.example.invalid,22,abadmin,keys/missing-key,group-a' -f $number
+                }
+            )
+
+            $csv = $rows -join "`n"
+
+            $result = Invoke-ABInventoryValidationTest `
+                -Csv $csv `
+                -TransportMode Simulated
+
+            $result.IsValid | Should -BeTrue
+            $result.ServerCount | Should -Be 100
+            $result.ServerGroupCount | Should -Be 1
+            $result.ValidTargets.Count | Should -Be 100
+            $result.InvalidTargets.Count | Should -Be 0
+
+            $realResult = Invoke-ABInventoryValidationTest `
+                -Csv $csv `
+                -TransportMode Real
+
+            $realResult.IsValid | Should -BeFalse
+            $realResult.ValidTargets.Count | Should -Be 0
+            $realResult.InvalidTargets.Count | Should -Be 100
+        }
+
+        It 'Should block duplicates even when another field is invalid' {
+
+            $csv = @(
+                'Host,Port,AdminUser,KeyPath,Group'
+                'server-a.example.invalid,22,abadmin,keys/admin_key,unknown-group'
+                'SERVER-A.example.invalid,22,abadmin,keys/admin_key,group-a'
+                'server-b.example.invalid,22,abadmin,keys/admin_key,group-b'
+            ) -join "`n"
+
+            $result = Invoke-ABInventoryValidationTest -Csv $csv
+
+            $result.IsValid | Should -BeFalse
+            $result.ValidTargets.Count | Should -Be 0
+            $result.InvalidTargets.Count | Should -Be 0
+
+            $result.Errors[0] |
+                Should -Match 'duplicate server endpoint'
+        }
+
+        It 'Should discard valid targets when CSV parsing fails' {
+
+            $csv = @(
+                'Host,Port,AdminUser,KeyPath,Group'
+                'server-a.example.invalid,22,abadmin,keys/admin_key,group-a'
+                '"unclosed-quoted-field'
+            ) -join "`n"
+
+            $result = Invoke-ABInventoryValidationTest -Csv $csv
+
+            $result.IsValid | Should -BeFalse
+            $result.ValidTargets.Count | Should -Be 0
+            $result.InvalidTargets.Count | Should -Be 0
+
+            $result.Errors[0] |
+                Should -Match 'malformed CSV'
         }
     }
 

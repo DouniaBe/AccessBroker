@@ -1339,3 +1339,173 @@ User abadmin may run the following commands on example-host:
         }
     }
 }
+
+
+Describe 'Deployment sudo policy' {
+
+    BeforeAll {
+
+        $privatePath = Join-Path $PSScriptRoot `
+            '../../src/AccessBroker/Private'
+
+        $functionFiles = @(
+            'Assert-ABTransportServer.ps1'
+            'Assert-ABTransportFilePath.ps1'
+            'Invoke-ABNativeProcess.ps1'
+            'Invoke-ABOpenSsh.ps1'
+            'Invoke-ABFakeTransport.ps1'
+            'Invoke-ABTransport.ps1'
+            'Test-ABSudoAccess.ps1'
+        )
+
+        foreach ($functionFile in $functionFiles) {
+            . (Join-Path $privatePath $functionFile)
+        }
+    }
+
+    BeforeEach {
+
+        $script:deploymentServer = [pscustomobject]@{
+            Host = 'server-a.example.invalid'
+            Port = 22
+            AdminUser = 'abadmin'
+            KeyPath = Join-Path $TestDrive 'simulated-key'
+            Group = 'group-a'
+        }
+
+        Mock Invoke-ABNativeProcess {
+            throw 'Real native execution is not permitted.'
+        }
+    }
+
+    AfterEach {
+        Should -Invoke Invoke-ABNativeProcess `
+            -Times 0 -Exactly -Scope It
+    }
+
+    It 'Should accept the deployment policy on <Platform>' -ForEach @(
+        @{ Platform = 'Ubuntu' }
+        @{ Platform = 'AlmaLinux' }
+    ) {
+
+        $params = @{
+            Server = $script:deploymentServer
+            Transport = 'Fake'
+            Deployment = $true
+            SimulatedPlatform = $Platform
+        }
+
+        $result = Test-ABSudoAccess @params
+
+        $result.Success | Should -BeTrue
+        $result.PolicyVerified | Should -BeTrue
+        $result.ValidationSucceeded | Should -BeTrue
+        $result.ForbiddenCommandRejected | Should -BeTrue
+        $result.InvalidArgumentsRejected | Should -BeTrue
+    }
+
+    It 'Should preserve validation-only compatibility' {
+
+        $result = Test-ABSudoAccess `
+            -Server $script:deploymentServer `
+            -Transport Fake
+
+        $result.Success | Should -BeTrue
+    }
+
+    It 'Should reject missing deployment permissions' {
+
+        $params = @{
+            Server = $script:deploymentServer
+            Transport = 'Fake'
+            Deployment = $true
+            PolicyScenario = 'Success'
+        }
+
+        $result = Test-ABSudoAccess @params
+
+        $result.Success | Should -BeFalse
+        $result.ErrorCategory | Should -Be 'InvalidSudoPolicy'
+        $result.ValidationSucceeded | Should -BeFalse
+    }
+
+    It 'Should reject deployment permissions in validation-only mode' {
+
+        $params = @{
+            Server = $script:deploymentServer
+            Transport = 'Fake'
+            PolicyScenario = 'DeploymentSudoPolicy'
+        }
+
+        $result = Test-ABSudoAccess @params
+
+        $result.Success | Should -BeFalse
+        $result.ErrorCategory | Should -Be 'UnsafeSudoPolicy'
+    }
+
+    It 'Should reject overly broad deployment permissions' {
+
+        $params = @{
+            Server = $script:deploymentServer
+            Transport = 'Fake'
+            Deployment = $true
+            PolicyScenario = 'SudoPolicyTooBroad'
+        }
+
+        $result = Test-ABSudoAccess @params
+
+        $result.Success | Should -BeFalse
+        $result.ErrorCategory | Should -Be 'UnsafeSudoPolicy'
+    }
+
+    It 'Should reject unsafe policy entries: <Case>' -ForEach @(
+        @{
+            Case = 'Wildcard arguments'
+            Rule = '/usr/local/sbin/accessbroker-deploy *'
+        }
+        @{
+            Case = 'Unrelated executable'
+            Rule = '/usr/bin/id'
+        }
+        @{
+            Case = 'Unrestricted arguments'
+            Rule = '/usr/local/sbin/accessbroker-deploy'
+        }
+    ) {
+
+        $script:unsafeRule = $Rule
+
+        Mock Invoke-ABTransport {
+            [pscustomobject]@{
+                Transport = 'Fake'
+                Host = $Server.Host
+                Port = $Server.Port
+                Action = $Action
+                Success = $true
+                ExitCode = 0
+                StandardOutput = (
+                    @(
+                        "User $($Server.AdminUser) may run the following commands on test-server:"
+                        '    (root) NOPASSWD: /usr/local/sbin/accessbroker-deploy validate'
+                        '    (root) NOPASSWD: /usr/local/sbin/accessbroker-deploy ^(prepare|apply|rollback|complete) [a-f0-9]{32}$'
+                        "    (root) NOPASSWD: $script:unsafeRule"
+                    ) -join "`n"
+                )
+                StandardError = ''
+                TimedOut = $false
+                DurationMs = 25
+            }
+        }
+
+        $result = Test-ABSudoAccess `
+            -Server $script:deploymentServer `
+            -Transport Fake `
+            -Deployment
+
+        $result.Success | Should -BeFalse
+        $result.ErrorCategory | Should -Be 'UnsafeSudoPolicy'
+
+        Should -Invoke Invoke-ABTransport `
+            -Times 1 -Exactly -Scope It
+    }
+}

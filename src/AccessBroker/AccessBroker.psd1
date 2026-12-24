@@ -31,13 +31,14 @@
 
     #region Public module interface
 
-    FunctionsToExport = @(
-        'Test-ABPolicy'
-        'New-ABCertificateAuthority'
-        'New-ABCertificate'
-        'Get-ABCertificate'
-        'Test-ABInventory'
-    )
+   FunctionsToExport = @(
+    'Test-ABPolicy'
+    'New-ABCertificateAuthority'
+    'New-ABCertificate'
+    'Get-ABCertificate'
+    'Test-ABInventory'
+    'Invoke-ABDeployment'
+)
 
     CmdletsToExport = @()
 
