@@ -449,17 +449,48 @@ function Invoke-ABServerDeployment {
                     -Action RollbackDeployment `
                     -DeploymentId $deploymentId
 
-                Assert-ABDeploymentResponse `
-                    -Response $response `
-                    -RequiredMarkers 'AB_ROLLBACK_SUCCEEDED'
+                Assert-ABDeploymentResponse -Response $response
+
+                $rollbackLines = @(
+                    [string]$response.StandardOutput -split '\r?\n'
+                )
+
+                $noActiveTransaction = (
+                    $rollbackLines -ccontains 'AB_NO_ACTIVE_TRANSACTION'
+                )
+
+                if ($noActiveTransaction) {
+
+                    if (
+                        $result.Stage -ne 'PrepareDeployment' -or
+                        $result.BackupCreated -or
+                        $rollbackLines -ccontains 'AB_ROLLBACK_SUCCEEDED'
+                    ) {
+                        throw 'Unexpected recovery confirmation.'
+                    }
+
+                } else {
+
+                    Assert-ABDeploymentResponse `
+                        -Response $response `
+                        -RequiredMarkers 'AB_ROLLBACK_SUCCEEDED'
+                }
 
                 $response = Invoke-ABTransport @transportParams `
                     -Action TestConnection
 
                 Assert-ABDeploymentResponse -Response $response
 
-                $result.RollbackStatus = 'Succeeded'
-                $result.Status = 'RolledBack'
+                if ($noActiveTransaction) {
+
+                    $result.RollbackStatus = 'NotRequired'
+                    $result.Status = 'Failed'
+
+                } else {
+
+                    $result.RollbackStatus = 'Succeeded'
+                    $result.Status = 'RolledBack'
+                }
 
             } catch {
 
