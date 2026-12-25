@@ -385,7 +385,11 @@ secure_dir "$state"
 
 exec 9>"$state/lock"
 
-flock -n 9 || fail 'Another deployment operation is running.'
+if [[ "$action" == rollback ]]; then
+    flock -w 15 9 || fail 'Another deployment operation is still running.'
+else
+    flock -n 9 || fail 'Another deployment operation is running.'
+fi
 
 if [[ "$action" == prepare ]]; then
 
@@ -395,9 +399,35 @@ if [[ "$action" == prepare ]]; then
 
     prepare
 else
+    if [[ "$action" == rollback ]]; then
+
+        if present "$state/$id-completed" || present "$state/$id-rolledback"; then
+            fail 'Deployment identifier was already archived.'
+        fi
+
+        if ! present "$active"; then
+            printf 'AB_NO_ACTIVE_TRANSACTION\n'
+            exit 0
+        fi
+    fi
+
     secure_dir "$active"
 
-    [[ $(cat "$active/id") == "$id" ]] || fail 'Transaction identifier mismatch.'
+    [[ -f "$active/id" && ! -L "$active/id" ]] || fail 'Invalid active transaction identifier.'
+
+    active_id=$(cat "$active/id")
+
+    [[ "$active_id" =~ ^[a-f0-9]{32}$ ]] || fail 'Invalid active transaction identifier.'
+
+    if [[ "$active_id" != "$id" ]]; then
+
+        if [[ "$action" == rollback ]]; then
+            printf 'AB_NO_ACTIVE_TRANSACTION\n'
+            exit 0
+        fi
+
+        fail 'Transaction identifier mismatch.'
+    fi
 
     case "$action" in
         apply)

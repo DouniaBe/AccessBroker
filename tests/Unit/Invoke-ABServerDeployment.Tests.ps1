@@ -94,6 +94,7 @@ Describe 'Invoke-ABServerDeployment' {
             $script:failedAction = $null
             $script:failureTriggered = $false
             $script:rollbackFailure = $false
+            $script:rollbackOutput = 'AB_ROLLBACK_SUCCEEDED'
             $script:missingReloadMarker = $false
 
             Mock Get-ABServerPlatform {
@@ -134,7 +135,7 @@ Describe 'Invoke-ABServerDeployment' {
 
                     'RollbackDeployment' {
 
-                        $output = 'AB_ROLLBACK_SUCCEEDED'
+                        $output = $script:rollbackOutput
 
                         if ($script:rollbackFailure) {
                             $success = $false
@@ -361,6 +362,79 @@ Describe 'Invoke-ABServerDeployment' {
                 $script:actions |
                     Should -Not -Contain 'CompleteDeployment'
             }
+        }
+
+        It 'Reports failed preparation without an active transaction' {
+
+            $script:failedAction = 'PrepareDeployment'
+            $script:rollbackOutput = 'AB_NO_ACTIVE_TRANSACTION'
+
+            $params = $script:deploymentParams.Clone()
+
+            $result = Invoke-ABServerDeployment @params
+
+            $result.Status | Should -Be 'Failed'
+            $result.Stage | Should -Be 'PrepareDeployment'
+            $result.BackupCreated | Should -BeFalse
+            $result.RollbackStatus | Should -Be 'NotRequired'
+
+            $result.CleanupSucceeded | Should -BeTrue
+            $result.RecoveryConnectionClosed | Should -BeTrue
+
+            $script:actions |
+                Should -Contain 'RollbackDeployment'
+
+            $script:actions |
+                Should -Contain 'TestConnection'
+
+            $script:actions |
+                Should -Not -Contain 'ApplyDeployment'
+
+            $script:actions |
+                Should -Not -Contain 'CompleteDeployment'
+        }
+
+        It 'Preserves recovery when confirmation is uncertain: <Scenario>' -ForEach @(
+            @{
+                Scenario = 'No active transaction after apply'
+                FailedAction = 'ApplyDeployment'
+                Marker = 'AB_NO_ACTIVE_TRANSACTION'
+            }
+            @{
+                Scenario = 'No active transaction after complete'
+                FailedAction = 'CompleteDeployment'
+                Marker = 'AB_NO_ACTIVE_TRANSACTION'
+            }
+            @{
+                Scenario = 'Conflicting recovery markers'
+                FailedAction = 'PrepareDeployment'
+                Marker = "AB_NO_ACTIVE_TRANSACTION`nAB_ROLLBACK_SUCCEEDED"
+            }
+            @{
+                Scenario = 'Missing recovery marker'
+                FailedAction = 'PrepareDeployment'
+                Marker = ''
+            }
+        ) {
+
+            $script:failedAction = $FailedAction
+            $script:rollbackOutput = $Marker
+
+            $params = $script:deploymentParams.Clone()
+
+            $result = Invoke-ABServerDeployment @params
+
+            $result.Status | Should -Be 'RollbackFailed'
+            $result.RollbackStatus | Should -Be 'Failed'
+
+            $script:actions |
+                Should -Contain 'RollbackDeployment'
+
+            $script:actions |
+                Should -Not -Contain 'CloseRecoveryConnection'
+
+            $script:actions |
+                Should -Not -Contain 'RemoveDeploymentFiles'
         }
 
         It 'Rolls back when the expected reload marker is missing' {
