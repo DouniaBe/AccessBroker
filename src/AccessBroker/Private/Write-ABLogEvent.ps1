@@ -1,11 +1,11 @@
 function Write-ABLogEvent {
+
     <#
     .SYNOPSIS
         Persists a structured AccessBroker log event.
 
     .DESCRIPTION
         Appends one JSON object per line to the AccessBroker log file.
-
         Uses UTC timestamps and a consistent event structure.
         Existing log entries are preserved.
 
@@ -13,8 +13,11 @@ function Write-ABLogEvent {
         Raw transport output, credentials and private key material
         must never be passed to this function.
 
-        Log persistence must be coordinated by a single writer.
-        Concurrent writers and tamper-proof storage are not supported.
+        Uses exclusive file access during persistence and bounded
+        retries when independent writers encounter file contention.
+
+        Deployment workers must still use centralized logging.
+        Tamper-proof storage is not supported.
 
     .PARAMETER OperationId
         Identifies the operation associated with the event.
@@ -26,7 +29,7 @@ function Write-ABLogEvent {
         The AccessBroker component producing the event.
 
     .PARAMETER EventType
-        The type of event being recorded.
+        The type of event occurring.
 
     .PARAMETER Message
         A sanitized description of the event.
@@ -55,6 +58,7 @@ function Write-ABLogEvent {
 
     [CmdletBinding()]
     param (
+
         [Parameter(Mandatory)]
         [ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$')]
         [string]$OperationId,
@@ -112,11 +116,13 @@ function Write-ABLogEvent {
 
     # Reject common private key markers as an additional safeguard.
     # This check does not replace caller-side sanitization.
+
     if ($Message -match '-----BEGIN [^-]*PRIVATE KEY-----') {
         throw 'Log message contains prohibited private key material.'
     }
 
     # Preserve null values for metadata that was not supplied.
+
     $hostValue = $null
     $serialValue = $null
     $transportValue = $null
@@ -158,7 +164,6 @@ function Write-ABLogEvent {
 
     #region Log file preparation
 
-    # Reuse the validated runtime storage structure.
     $paths = Initialize-ABRuntime -RuntimePath $RuntimePath
 
     $logFilePath = Join-Path -Path $paths.LogsPath `
@@ -171,27 +176,33 @@ function Write-ABLogEvent {
             [System.IO.UnixFileMode]::UserWrite
     }
 
-    # Reject symbolic links, including links with missing targets.
-    $fileInfo = [System.IO.FileInfo]::new($logFilePath)
+    function Get-ABValidatedLogFile {
 
-    if ($null -ne $fileInfo.LinkTarget) {
-        throw "Log file must not be a symbolic link: $logFilePath"
-    }
+        # Reject symbolic links, including missing targets.
 
-    $existingItem = $null
+        $fileInfo = [System.IO.FileInfo]::new($logFilePath)
 
-    try {
-        $existingItem = Get-Item -LiteralPath $logFilePath `
-            -Force -ErrorAction Stop
-    }
-    catch [System.Management.Automation.ItemNotFoundException] {
-        # A missing log file is expected during the first write.
+        if ($null -ne $fileInfo.LinkTarget) {
+            throw "Log file must not be a symbolic link: $logFilePath"
+        }
+
         $existingItem = $null
-    }
 
-    if ($null -ne $existingItem) {
+        try {
+
+            $existingItem = Get-Item `
+                -LiteralPath $logFilePath `
+                -Force `
+                -ErrorAction Stop
+
+        }
+        catch [System.Management.Automation.ItemNotFoundException] {
+            return $null
+        }
+
         if ($existingItem.Attributes -band
             [System.IO.FileAttributes]::ReparsePoint) {
+
             throw "Log file must not be a symbolic link: $logFilePath"
         }
 
@@ -200,6 +211,7 @@ function Write-ABLogEvent {
         }
 
         if ($isUnix) {
+
             $currentMode = [System.IO.File]::GetUnixFileMode(
                 $logFilePath
             )
@@ -208,56 +220,110 @@ function Write-ABLogEvent {
                 throw "Log file must have permissions 0600: $logFilePath"
             }
         }
+
+        return $existingItem
     }
 
     #endregion
 
     #region Log persistence
 
-    $streamOptions = [System.IO.FileStreamOptions]::new()
-    $streamOptions.Access = [System.IO.FileAccess]::Write
-    $streamOptions.Share = [System.IO.FileShare]::Read
-
-    if ($null -eq $existingItem) {
-        # CreateNew prevents overwriting an existing log file.
-        $streamOptions.Mode = [System.IO.FileMode]::CreateNew
-
-        if ($isUnix) {
-            $streamOptions.UnixCreateMode = $requiredMode
-        }
-    }
-    else {
-        $streamOptions.Mode = [System.IO.FileMode]::Append
-    }
-
+    $maxAttempts = 40
+    $retryDelayMilliseconds = 50
     $stream = $null
 
     try {
-        $stream = [System.IO.FileStream]::new(
-            $logFilePath,
-            $streamOptions
-        )
 
-        # Verify permissions before persisting event data.
-        if ($isUnix) {
-            $currentMode = [System.IO.File]::GetUnixFileMode(
-                $logFilePath
-            )
+        for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
 
-            if ($currentMode -ne $requiredMode) {
-                throw "Log file must have permissions 0600: $logFilePath"
+            # Revalidate the file before every opening attempt.
+
+            $existingItem = Get-ABValidatedLogFile
+
+            $streamOptions = [System.IO.FileStreamOptions]::new()
+
+            $streamOptions.Access = [System.IO.FileAccess]::Write
+            $streamOptions.Share = [System.IO.FileShare]::None
+
+            if ($null -eq $existingItem) {
+
+                # CreateNew prevents overwriting an existing file.
+
+                $streamOptions.Mode = [System.IO.FileMode]::CreateNew
+
+                if ($isUnix) {
+                    $streamOptions.UnixCreateMode = $requiredMode
+                }
+
+            }
+            else {
+
+                # Open an existing file without creating or truncating it.
+
+                $streamOptions.Mode = [System.IO.FileMode]::Open
+            }
+
+            try {
+
+                $stream = [System.IO.FileStream]::new(
+                    $logFilePath,
+                    $streamOptions
+                )
+
+                break
+
+            }
+            catch [System.IO.IOException] {
+
+                # Another writer may have created or opened the file.
+                # Never retry without validating the existing file.
+
+                $retryItem = Get-ABValidatedLogFile
+
+                if (
+                    $attempt -ge $maxAttempts -or
+                    $null -eq $retryItem
+                ) {
+                    throw
+                }
+
+                Start-Sleep -Milliseconds $retryDelayMilliseconds
             }
         }
 
+        if ($null -eq $stream) {
+            throw 'Unable to acquire exclusive access to the log file.'
+        }
+
+        # Validate the file again before persisting event data.
+
+        $validatedItem = Get-ABValidatedLogFile
+
+        if ($null -eq $validatedItem) {
+            throw 'Log file is no longer available.'
+        }
+
+        # Seek to the end while holding exclusive file access.
+
+        $null = $stream.Seek(
+            0,
+            [System.IO.SeekOrigin]::End
+        )
+
         # Write one UTF-8 JSON object followed by a line feed.
+        # Do not retry writes because data may already be persisted.
+
         $encoding = [System.Text.UTF8Encoding]::new($false)
         $bytes = $encoding.GetBytes("$jsonLine`n")
 
         $stream.Write($bytes, 0, $bytes.Length)
         $stream.Flush()
+
     }
     finally {
+
         # Release the file handle even when writing fails.
+
         if ($null -ne $stream) {
             $stream.Dispose()
         }
@@ -266,5 +332,6 @@ function Write-ABLogEvent {
     #endregion
 
     # Return the event only after successful persistence.
+
     return $logEvent
 }
