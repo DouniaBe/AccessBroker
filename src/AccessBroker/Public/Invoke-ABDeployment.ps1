@@ -23,6 +23,17 @@ function Invoke-ABDeployment {
     .PARAMETER TransportMode
         Real or Simulated execution.
 
+    .PARAMETER ThrottleLimit
+        Maximum number of concurrent deployment workers.
+        Defaults to five.
+
+    .PARAMETER SimulatedDelayMilliseconds
+        Optional actual delay per simulated deployment transport action.
+
+    .PARAMETER SimulatedFailureHosts
+        Inventory host names for which the simulated apply action fails.
+        Only supported in simulation mode.
+
     .PARAMETER ValidationUserName
         Policy identity authorized to receive validation certificates.
 
@@ -75,6 +86,14 @@ function Invoke-ABDeployment {
         [ValidateSet('Ubuntu', 'AlmaLinux')]
         [string]$SimulatedPlatform = 'Ubuntu',
 
+        [ValidateRange(1, 32)]
+        [int]$ThrottleLimit = 5,
+
+        [ValidateRange(0, 1000)]
+        [int]$SimulatedDelayMilliseconds = 0,
+
+        [string[]]$SimulatedFailureHosts = @(),
+
         [ValidateRange(1, 600)]
         [int]$TimeoutSeconds = 30,
 
@@ -84,6 +103,8 @@ function Invoke-ABDeployment {
 
     $ErrorActionPreference = 'Stop'
     $PSNativeCommandUseErrorActionPreference = $false
+
+    $operationId = [guid]::NewGuid().ToString('N')
 
     # Create consistent results for targets that cannot reach the worker.
     function Get-ABDeploymentOutcome {
@@ -98,6 +119,7 @@ function Invoke-ABDeployment {
         $timestamp = [datetime]::UtcNow.ToString('o')
 
         return [pscustomobject][ordered]@{
+            RunId                     = $operationId
             RecordNumber              = $RecordNumber
             OperationId               = [guid]::NewGuid().ToString('N')
             Host                      = if ($Target) { $Target.Host }
@@ -122,6 +144,185 @@ function Invoke-ABDeployment {
         }
     }
 
+    # Persist completed results only in the parent runspace.
+    function Write-ABDeploymentOutcome {
+        param ([pscustomobject]$Result)
+
+        $Result | Add-Member `
+            -NotePropertyName RunId `
+            -NotePropertyValue $operationId `
+            -Force
+
+        $level = switch ($Result.Status) {
+            'Succeeded' { 'Information' }
+            'Skipped'   { 'Information' }
+            'RolledBack' { 'Warning' }
+            default     { 'Error' }
+        }
+
+        $messagePrefix = 'RecordNumber={0}; ResultId={1}' -f (
+            $Result.RecordNumber,
+            $Result.OperationId
+        )
+
+        $logParams = @{
+            OperationId   = $operationId
+            Level         = $level
+            Component     = 'Deployment'
+            EventType     = 'DeploymentResult'
+            Message       = (
+                '{0}; Status={1}; Stage={2}; RollbackStatus={3}' -f (
+                    $messagePrefix,
+                    $Result.Status,
+                    $Result.Stage,
+                    $Result.RollbackStatus
+                )
+            )
+            TransportMode = $TransportMode
+            RuntimePath   = $paths.RootPath
+        }
+
+        if ($Result.Host) {
+            $logParams.TargetHost = $Result.Host
+        }
+
+        $logSucceeded = $false
+
+        try {
+            $null = Write-ABLogEvent @logParams
+
+            # Record the configuration outcome reported by the worker.
+            if (
+                $null -ne $Result.ConfigurationValidated -or
+                $null -ne $Result.ReloadSucceeded
+            ) {
+                $logParams.EventType = 'DeploymentConfiguration'
+
+                $logParams.Level = if (
+                    $Result.ConfigurationValidated -and
+                    $Result.ReloadSucceeded
+                ) {
+                    'Information'
+                } else {
+                    'Warning'
+                }
+
+                $logParams.Message = (
+                    '{0}; BackupCreated={1}; ConfigurationValidated={2}; ReloadSucceeded={3}' -f (
+                        $messagePrefix,
+                        ($Result.BackupCreated ?? 'Unknown'),
+                        ($Result.ConfigurationValidated ?? 'Unknown'),
+                        ($Result.ReloadSucceeded ?? 'Unknown')
+                    )
+                )
+
+                $null = Write-ABLogEvent @logParams
+            }
+
+            # Report recovery outcomes without exposing SSH diagnostics.
+            if ($Result.RollbackStatus -in @('Succeeded', 'Failed')) {
+
+                $logParams.EventType = 'DeploymentRollback'
+
+                $logParams.Level = if (
+                    $Result.RollbackStatus -eq 'Succeeded'
+                ) {
+                    'Warning'
+                } else {
+                    'Error'
+                }
+
+                $logParams.Message = (
+                    '{0}; RollbackStatus={1}; Stage={2}' -f (
+                        $messagePrefix,
+                        $Result.RollbackStatus,
+                        $Result.Stage
+                    )
+                )
+
+                $null = Write-ABLogEvent @logParams
+            }
+
+            $logSucceeded = $true
+        }
+        catch {
+            Write-Warning 'Unable to persist all deployment result events.'
+        }
+
+        $Result | Add-Member `
+            -NotePropertyName LogSucceeded `
+            -NotePropertyValue $logSucceeded `
+            -Force
+    }
+
+    # Aggregate and log one worker outcome.
+    function Complete-ABWorkerOutcome {
+        param (
+            [object]$Entry,
+            [object]$Outcome
+        )
+
+        $number = [int]$Entry.RecordNumber
+
+        if ($results.ContainsKey($number)) {
+            return
+        }
+
+        if ($null -ne $Outcome -and $null -ne $Outcome.Result) {
+
+            $result = $Outcome.Result
+
+            $result | Add-Member `
+                -NotePropertyName RecordNumber `
+                -NotePropertyValue $number `
+                -Force
+        }
+        else {
+            $workerStarted = (
+                $null -eq $Outcome -or $Outcome.WorkerStarted
+            )
+
+            $failureStatus = if (
+                $transport -eq 'OpenSsh' -and $workerStarted
+            ) {
+                'RollbackFailed'
+            } else {
+                'Failed'
+            }
+
+            $failureStage = if ($workerStarted) {
+                'WorkerException'
+            } else {
+                'WorkerInitialization'
+            }
+
+            $result = Get-ABDeploymentOutcome `
+                -Target $Entry.Target `
+                -RecordNumber $number `
+                -Status $failureStatus `
+                -Stage $failureStage `
+                -Message 'Worker outcome could not be verified.'
+
+            if ($failureStatus -eq 'RollbackFailed') {
+                $result.RollbackStatus = 'Failed'
+            }
+        }
+
+        $results[$number] = $result
+
+        Write-ABDeploymentOutcome -Result $result
+    }
+
+    # Reject simulation-only options before any real execution.
+    if (
+        $TransportMode -eq 'Real' -and (
+            $PSBoundParameters.ContainsKey('SimulatedDelayMilliseconds') -or
+            $PSBoundParameters.ContainsKey('SimulatedFailureHosts')
+        )
+    ) {
+        throw 'Simulation options are not supported in real mode.'
+    }
+
     # Validate global inputs without changing runtime or remote state.
     $policy = Import-ABPolicy -PolicyPath $PolicyPath
 
@@ -133,6 +334,16 @@ function Invoke-ABDeployment {
     }
 
     $inventory = Import-ABInventory @inventoryParams
+
+    $validHosts = @(
+        $inventory.ValidTargets | ForEach-Object { $_.Host }
+    )
+
+    foreach ($failureHost in $SimulatedFailureHosts) {
+        if ($validHosts -notcontains $failureHost) {
+            throw 'Simulated failure host is not a valid inventory target.'
+        }
+    }
 
     $results = @{}
     $approvedTargets = [System.Collections.Generic.List[object]]::new()
@@ -285,7 +496,14 @@ function Invoke-ABDeployment {
         throw 'KnownHostsPath is not supported in simulation.'
     }
 
-    $operationId = [guid]::NewGuid().ToString('N')
+    $manifestPath = (
+        Resolve-Path -LiteralPath (
+            Join-Path $MyInvocation.MyCommand.Module.ModuleBase `
+                'AccessBroker.psd1'
+        )
+    ).Path
+
+
 
     try {
 
@@ -295,9 +513,14 @@ function Invoke-ABDeployment {
             -Level Information `
             -Component Deployment `
             -EventType DeploymentStarted `
-            -Message 'Deployment operation started.' `
+            -Message "Deployment started. ThrottleLimit=$ThrottleLimit; Records=$rowCount." `
             -TransportMode $TransportMode `
             -RuntimePath $paths.RootPath
+
+        # Log invalid and skipped records before launching workers.
+        foreach ($number in ($results.Keys | Sort-Object)) {
+            Write-ABDeploymentOutcome -Result $results[$number]
+        }
 
         if ($transport -eq 'OpenSsh') {
 
@@ -531,20 +754,23 @@ function Invoke-ABDeployment {
             }
         }
 
-        # Execute one server at a time using the existing secure worker.
+        # Prepare independent worker parameters in the parent runspace.
+        $workItems = [System.Collections.Generic.List[object]]::new()
+
         foreach ($entry in $approvedTargets) {
 
             $target = $entry.Target
             $number = $entry.RecordNumber
 
             if (-not $groupContexts.ContainsKey($target.Group)) {
-
                 $results[$number] = Get-ABDeploymentOutcome `
                     -Target $target `
                     -RecordNumber $number `
                     -Status 'Failed' `
                     -Stage 'Preparation' `
                     -Message 'Group validation preparation failed.'
+
+                Write-ABDeploymentOutcome -Result $results[$number]
 
                 continue
             }
@@ -556,52 +782,101 @@ function Invoke-ABDeployment {
             $workerParams.TimeoutSeconds = $TimeoutSeconds
             $workerParams.ConnectTimeoutSeconds = $ConnectTimeoutSeconds
             $workerParams.Confirm = $false
+            $workerParams.ErrorAction = 'Stop'
 
             if ($transport -eq 'OpenSsh') {
                 $workerParams.KnownHostsPath = $KnownHostsPath
             }
             else {
                 $workerParams.SimulatedPlatform = $SimulatedPlatform
+
+                if ($SimulatedDelayMilliseconds -gt 0) {
+                    $workerParams.SimulatedDelayMilliseconds = $SimulatedDelayMilliseconds
+                }
+
+                if ($SimulatedFailureHosts -contains $target.Host) {
+                    $workerParams.SimulateApplyFailure = $true
+                }
             }
 
-            try {
-                $workerResults = @(
-                    Invoke-ABServerDeployment @workerParams
-                )
-
-                if ($workerResults.Count -ne 1) {
-                    throw 'Unexpected worker result count.'
+            $workItems.Add(
+                [pscustomobject]@{
+                    RecordNumber = $number
+                    Target       = $target
+                    WorkerParams = $workerParams
                 }
+            )
+        }
 
-                $result = $workerResults[0]
+        # Each worker imports the module in its own runspace.
 
-                $result | Add-Member `
-                    -NotePropertyName RecordNumber `
-                    -NotePropertyValue $number `
-                    -Force
 
-                $results[$number] = $result
+        try {
+            $workItems |
+                ForEach-Object -Parallel {
 
-            } catch {
+                    $ErrorActionPreference = 'Stop'
 
-                $failureStatus = if ($transport -eq 'OpenSsh') {
-                    'RollbackFailed'
-                } else {
-                    'Failed'
+                    $entry = $_
+                    $workerStarted = $false
+                    $workerResult = $null
+
+                    try {
+                        $workerModule = Import-Module `
+                            -Name $using:manifestPath `
+                            -PassThru `
+                            -ErrorAction Stop
+
+                        if (@($workerModule).Count -ne 1) {
+                            throw 'Unable to initialize deployment worker.'
+                        }
+
+                        $workerStarted = $true
+                        $parameters = $entry.WorkerParams
+
+                        $workerResults = @(
+                            & $workerModule {
+                                param ($parameters)
+
+                                Invoke-ABServerDeployment @parameters
+                            } $parameters
+                        )
+
+                        if ($workerResults.Count -ne 1) {
+                            throw 'Unexpected worker result count.'
+                        }
+
+                        if ($null -eq $workerResults[0]) {
+                            throw 'Empty worker result.'
+                        }
+
+                        $workerResult = $workerResults[0]
+                    }
+                    catch {
+                        $workerResult = $null
+                    }
+
+                    [pscustomobject]@{
+                        RecordNumber  = $entry.RecordNumber
+                        Target        = $entry.Target
+                        WorkerStarted = $workerStarted
+                        Result        = $workerResult
+                    }
+
+                } -ThrottleLimit $ThrottleLimit |
+
+                ForEach-Object {
+                    Complete-ABWorkerOutcome -Entry $_ -Outcome $_
                 }
+        }
+        catch {
+            Write-Warning 'Parallel worker execution could not be completed.'
+        }
 
-                $failure = Get-ABDeploymentOutcome `
-                    -Target $target `
-                    -RecordNumber $number `
-                    -Status $failureStatus `
-                    -Stage 'WorkerException' `
-                    -Message 'Worker outcome could not be verified.'
-
-                if ($transport -eq 'OpenSsh') {
-                    $failure.RollbackStatus = 'Failed'
-                }
-
-                $results[$number] = $failure
+        # Missing outcomes must never be treated as successful.
+        foreach ($entry in $workItems) {
+            if (-not $results.ContainsKey([int]$entry.RecordNumber)) {
+                Complete-ABWorkerOutcome -Entry $entry -Outcome $null
             }
         }
 
@@ -617,49 +892,22 @@ function Invoke-ABDeployment {
         }
     }
 
-    # Aggregate and log results in the parent execution context.
+    try {
+        $null = Write-ABLogEvent `
+            -OperationId $operationId `
+            -Level Information `
+            -Component Deployment `
+            -EventType DeploymentFinished `
+            -Message "Deployment processing finished. Results=$($results.Count); Records=$rowCount." `
+            -TransportMode $TransportMode `
+            -RuntimePath $paths.RootPath
+    }
+    catch {
+        Write-Warning 'Unable to write the deployment completion event.'
+    }
+
+    # Preserve the original inventory record order.
     foreach ($number in ($results.Keys | Sort-Object)) {
-
-        $result = $results[$number]
-
-        $level = switch ($result.Status) {
-            'Succeeded' { 'Information' }
-            'Skipped'   { 'Information' }
-            'RolledBack' { 'Warning' }
-            default     { 'Error' }
-        }
-
-        $logParams = @{
-            OperationId   = $result.OperationId
-            Level         = $level
-            Component     = 'Deployment'
-            EventType     = 'DeploymentResult'
-            Message       = "Deployment ended with status $($result.Status)."
-            TransportMode = $TransportMode
-            RuntimePath   = $paths.RootPath
-        }
-
-        if ($result.Host) {
-            $logParams.TargetHost = $result.Host
-        }
-
-        try {
-            $null = Write-ABLogEvent @logParams
-
-            $result | Add-Member `
-                -NotePropertyName LogSucceeded `
-                -NotePropertyValue $true `
-                -Force
-
-        } catch {
-            Write-Warning 'Unable to write the deployment result log.'
-
-            $result | Add-Member `
-                -NotePropertyName LogSucceeded `
-                -NotePropertyValue $false `
-                -Force
-        }
-
-        $result
+        $results[$number]
     }
 }

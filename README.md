@@ -148,8 +148,22 @@ On SELinux-enabled systems, restore the appropriate file contexts.
 8. Complete deployment or attempt rollback.
 9. Record the outcome and release resources.
 
-The current implementation processes servers sequentially.
-Parallel execution is planned for the next implementation phase.
+The current implementation processes validated targets in parallel using PowerShell 7.
+Parallel deployment is controlled by `-ThrottleLimit`, which accepts
+values from 1 to 32 and defaults to 5. A value of 1 provides sequential
+execution.
+
+Certificate preparation and confirmation are coordinated before workers
+start. Each worker imports the module and executes the per-server
+deployment workflow independently.
+
+Simulated deployments support `-SimulatedDelayMilliseconds` (0-1000)
+and `-SimulatedFailureHosts` for controlled performance and error tests.
+These options are not permitted in real mode.
+
+Deployment results are returned in inventory order. Operational logging
+is coordinated by the parent process, with a shared run identifier and
+individual per-target operation identifiers.
 
 ## Project structure
 
@@ -180,7 +194,7 @@ Phase 7 validation:
 - Successful deployment result logging.
 
 Real integration checks were executed manually.
-Parallel performance and larger simulated deployments remain
+Larger simulated deployments with 50 and 100 targets remain
 to be validated.
 
 ## Security considerations
@@ -204,6 +218,21 @@ security controls and implementation decisions.
 
 Phase 7: secure sequential deployment implemented and validated.
 
-Next phase: parallel orchestration and large-scale simulation.
+Phase 7.1: recovery handling after failed preparation corrected and
+validated on both supported Linux distributions.
+
+Phase 8: bounded parallel deployment, simulated failure injection and
+centralized logging implemented and validated.
+
+Validation completed:
+- 1,960 passing Pester tests.
+- Six-target simulated concurrency test with throttle limits 1 and 3.
+- Successful public parallel deployment on Ubuntu and AlmaLinux.
+- Controlled parallel recovery tests using the real private deployment
+  worker on both distributions.
+- Administrative access, certificate group isolation and managed file
+  integrity verified after recovery.
+
+Next phase: integration and large-scale validation with 50 and 100 simulated targets.
 
 The approved MVP remains unchanged.

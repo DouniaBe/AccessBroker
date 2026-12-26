@@ -15,6 +15,12 @@ function Invoke-ABServerDeployment {
         Attempts rollback when deployment cannot be completed.
         Returns a structured result without exposing SSH diagnostics.
 
+    .PARAMETER SimulatedDelayMilliseconds
+        Optional actual delay per simulated deployment transport action.
+
+    .PARAMETER SimulateApplyFailure
+        Forces the simulated apply action to fail for rollback testing.
+
     .NOTES
         Policy validation and certificate issuance must be completed
         by the caller before invoking this function.
@@ -58,6 +64,11 @@ function Invoke-ABServerDeployment {
         [Parameter()]
         [ValidateSet('Ubuntu', 'AlmaLinux')]
         [string]$SimulatedPlatform = 'Ubuntu',
+
+        [ValidateRange(0, 1000)]
+        [int]$SimulatedDelayMilliseconds = 0,
+
+        [switch]$SimulateApplyFailure,
 
         [Parameter()]
         [ValidateRange(1, 600)]
@@ -180,6 +191,14 @@ function Invoke-ABServerDeployment {
     try {
 
         #region Validate deployment inputs
+        if (
+            $Transport -eq 'OpenSsh' -and (
+                $PSBoundParameters.ContainsKey('SimulatedDelayMilliseconds') -or
+                $PSBoundParameters.ContainsKey('SimulateApplyFailure')
+            )
+        ) {
+            throw 'Simulation options are not supported by OpenSsh.'
+        }
 
         if (
             $ValidationUser -eq 'root' -or
@@ -208,6 +227,10 @@ function Invoke-ABServerDeployment {
             }
 
             $transportParams.Platform = $SimulatedPlatform
+
+            if ($SimulatedDelayMilliseconds -gt 0) {
+                $transportParams.DelayMilliseconds = $SimulatedDelayMilliseconds
+            }
             $preflightParams.SimulatedPlatform = $SimulatedPlatform
         }
 
@@ -342,7 +365,13 @@ function Invoke-ABServerDeployment {
         $result.Stage = 'ApplyDeployment'
         $result.ConfigurationValidated = $false
 
-        $response = Invoke-ABTransport @recoveryParams `
+        $applyParams = $recoveryParams.Clone()
+
+        if ($Transport -eq 'Fake' -and $SimulateApplyFailure) {
+            $applyParams.Scenario = 'RemoteCommandFailure'
+        }
+
+        $response = Invoke-ABTransport @applyParams `
             -Action ApplyDeployment `
             -DeploymentId $deploymentId
 

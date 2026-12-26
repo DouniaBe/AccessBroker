@@ -50,6 +50,49 @@ Describe 'Invoke-ABServerDeployment' {
             }
         }
 
+        It 'Rolls back a simulated apply failure on <Platform>' -ForEach @(
+            @{ Platform = 'Ubuntu' }
+            @{ Platform = 'AlmaLinux' }
+        ) {
+            $params = $script:deploymentParams.Clone()
+            $params.SimulatedPlatform = $Platform
+            $params.SimulateApplyFailure = $true
+
+            $result = Invoke-ABServerDeployment @params
+
+            $result.Status | Should -BeExactly 'RolledBack'
+            $result.Stage | Should -BeExactly 'ApplyDeployment'
+            $result.TransportMode | Should -BeExactly 'Simulated'
+            $result.BackupCreated | Should -BeTrue
+            $result.RollbackStatus | Should -BeExactly 'Succeeded'
+            $result.CleanupSucceeded | Should -BeTrue
+            $result.RecoveryConnectionClosed | Should -BeTrue
+
+            Should -Invoke Invoke-ABNativeProcess `
+                -Times 0 -Exactly -Scope It
+        }
+
+        It 'Forwards the simulated delay to the fake transport' {
+            Mock Start-Sleep {}
+
+            $params = $script:deploymentParams.Clone()
+            $params.SimulatedDelayMilliseconds = 25
+
+            $result = Invoke-ABServerDeployment @params
+
+            $result.Status | Should -BeExactly 'Succeeded'
+
+            Should -Invoke Start-Sleep `
+                -Times 1 `
+                -Scope It `
+                -ParameterFilter {
+                    $Milliseconds -eq 25
+                }
+
+            Should -Invoke Invoke-ABNativeProcess `
+                -Times 0 -Exactly -Scope It
+        }
+
         It 'Completes a simulated deployment on <Platform>' -ForEach @(
             @{ Platform = 'Ubuntu' }
             @{ Platform = 'AlmaLinux' }

@@ -1,7 +1,7 @@
 
 # AccessBroker – Architecture
 
-**Version:** 0.3 | **Status:** Secure sequential deployment implemented
+**Version:** 0.4 | **Status:** Secure parallel deployment implemented and validated
 
 This living document describes the approved architecture and its current implementation status. Sections describing incomplete workflows remain To-Be designs. Implementation and test findings refine the architecture without changing the approved MVP.
 
@@ -146,7 +146,7 @@ Administrative and validation private keys remain separately controlled by the a
 
 ### 4.1 Public interface
 
-The following table describes the intended public interface. Six public commands have been implemented, including Invoke-ABDeployment. Parallel deployment remains planned. Consult Get-Help for the current implemented parameter contracts. Required parameters are listed separately from optional parameters. `RuntimePath` defaults to the protected runtime directory where applicable.
+The following table describes the intended public interface. Six public commands have been implemented, including Invoke-ABDeployment. Parallel deployment is implemented with bounded concurrency. Consult Get-Help for the current implemented parameter contracts. Required parameters are listed separately from optional parameters. `RuntimePath` defaults to the protected runtime directory where applicable.
 
 | Command | Required parameters | Optional parameters | Output |
 |---|---|---|---|
@@ -155,11 +155,11 @@ The following table describes the intended public interface. Six public commands
 | `Get-ABCertificate` | None | Serial, UserName, Principal, Group, Status, RuntimePath | Certificate records |
 | `Test-ABPolicy` | PolicyPath | None | Validation result with errors and warnings |
 | `Test-ABInventory` | InventoryPath, PolicyPath | TransportMode | Valid targets, invalid targets, errors and warnings |
-| `Invoke-ABDeployment` | InventoryPath, PolicyPath | RuntimePath, ValidationUserName, ValidationAccount, ValidationKeyPath, KnownHostsPath, SimulatedPlatform, TimeoutSeconds, ConnectTimeoutSeconds, TransportMode | Per-target deployment results |
+| `Invoke-ABDeployment` | InventoryPath, PolicyPath | RuntimePath, ValidationUserName, ValidationAccount, ValidationKeyPath, KnownHostsPath, SimulatedPlatform, ThrottleLimit, SimulatedDelayMilliseconds, SimulatedFailureHosts, TimeoutSeconds, ConnectTimeoutSeconds, TransportMode | Per-target deployment results |
 
 Real deployment requires an explicitly authorized validation identity and corresponding private key for each required group/account test. The proposed validation parameters identify a single identity; if one identity cannot cover the inventory, the implementation must resolve group-specific validation contexts or use separate deployment invocations. It must not bypass policy to create test certificates.
 
-Provisional defaults: `ThrottleLimit = 5`, `TimeoutSeconds = 30`, `TransportMode = Real`. These are starting values, not measured performance settings. Timeouts apply to individual transport operations, not the entire deployment transaction.
+Implemented defaults: `ThrottleLimit = 5`, `TimeoutSeconds = 30`, `ConnectTimeoutSeconds = 10`, `TransportMode = Real`. ThrottleLimit accepts values from 1 to 32. The default is configurable and is not claimed to be an optimal performance setting. Timeouts apply to individual transport operations, not the entire deployment transaction.
 
 Commands use approved PowerShell verbs, `[CmdletBinding()]`, parameter validation, comment-based help and structured objects. Mutating commands support `ShouldProcess` (`-WhatIf`, `-Confirm`) where applicable. Preview must not create keys, reserve serials, issue certificates, change remote configuration or write operational state. Confirmation is resolved before parallel workers start.
 
@@ -328,10 +328,10 @@ Load and validate policy and inventory; resolve transport and local prerequisite
 
 Simulated execution uses controlled responses and must not issue operational certificates, modify the real registry or contact real servers.
 
-### Phase 7 implementation notes
+### Phase 7 and 8 implementation notes
 
-- Public deployment currently processes targets sequentially.
-  ThrottleLimit belongs to the planned parallel implementation.
+- Public deployment processes validated targets in parallel.
+  ThrottleLimit bounds concurrent workers; a value of 1 provides sequential execution.
 - Invalid inventory records are isolated from valid records.
   Invalid global inputs still stop the entire operation.
 - Validation certificates are prepared per authorized group
@@ -345,7 +345,7 @@ Simulated execution uses controlled responses and must not issue operational cer
 - Controlled certificate-login failures on both distributions triggered
   successful rollback, with matching managed file hashes and
   restored login checks.
-- Parallel processing and simulated scale validation remain pending.
+- Parallel processing is implemented and validated. Scale validation with 50 and 100 simulated targets remains pending.
 
 ### 5.3 Safe per-server deployment
 
@@ -421,9 +421,9 @@ flowchart TD
     O --> P[Parent Result Aggregation and Log Writer]
 ```
 
-Use PowerShell 7 `ForEach-Object -Parallel -ThrottleLimit` with a small worker block delegating to the per-server function. Each worker receives an independent target context. Runspaces do not automatically inherit caller functions or module state. The proposed approach is to import the module in each worker and invoke the internal deployment function through a verified module-scope mechanism; a narrowly scoped public wrapper is an alternative if needed. Validate this with a small spike before implementation.
+Use PowerShell 7 `ForEach-Object -Parallel -ThrottleLimit` with a small worker block delegating to the per-server function. Each worker receives an independent target context. Runspaces do not automatically inherit caller functions or module state. Each worker imports the module and invokes the private deployment function through module scope. This approach has been validated with simulated and real targets.
 
-Certificate signing and registry updates occur outside workers. Workers return structured results and sanitized events to a controlled parent writer, avoiding concurrent file writes. Critical recovery failures must be surfaced promptly; the recovery connection lifecycle must not depend on a worker remaining alive after it returns. This mechanism requires practical validation.
+Certificate signing and registry updates occur outside workers. Workers return structured results. The parent process derives sanitized deployment events from completed results and writes them centrally, avoiding concurrent worker log writes. Critical recovery failures must be surfaced promptly; the recovery connection lifecycle must not depend on a worker remaining alive after it returns. This mechanism requires practical validation.
 
 One target failure must not stop unrelated targets. Unexpected worker failures must be represented in the final overview; global failures that make further execution unsafe are handled separately. Every inventory row must have a result when the operation completes normally, including invalid or skipped targets. Measure throttle enforcement and result completeness with both successful and failing simulated responses.
 
@@ -539,11 +539,11 @@ Link each approved MVP requirement to its implementation, applicable tests and s
 
 | Design area | Current status |
 |---|---|
-| Public interface and data contracts | All six current public commands implemented, including the sequential deployment interface |
+| Public interface and data contracts | All six current public commands implemented, including the parallel deployment interface |
 | CA signing and agent compatibility | Certificate authority, signing and agent-assisted certificate authentication implemented and validated on both Linux distributions |
 | Real deployment and recovery | Secure deployment validated on Ubuntu and AlmaLinux; controlled rollback validated on Ubuntu and AlmaLinux |
-| Runspace initialization and concurrency | Parallel deployment orchestration and large-scale validation pending |
-| Pester and security validation | Phase 7 baseline: 1,946 passing Pester unit tests; parallel and large-scale MVP validation pending |
+| Runspace initialization and concurrency | Parallel orchestration validated; 50 and 100 simulated target scale tests pending |
+| Pester and security validation | Phase 8 baseline: 1,960 passing Pester tests; real parallel deployment and controlled recovery validated; larger scale tests pending |
 
 Simulation evaluates orchestration, not production network throughput or compatibility with untested distributions.
 
