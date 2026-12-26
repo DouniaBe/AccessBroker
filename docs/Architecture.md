@@ -345,7 +345,7 @@ Simulated execution uses controlled responses and must not issue operational cer
 - Controlled certificate-login failures on both distributions triggered
   successful rollback, with matching managed file hashes and
   restored login checks.
-- Parallel processing is implemented and validated. Scale validation with 50 and 100 simulated targets remains pending.
+- Parallel processing is implemented and validated. Scale validation with 50 and 100 simulated targets is completed.
 
 ### 5.3 Safe per-server deployment
 
@@ -542,8 +542,8 @@ Link each approved MVP requirement to its implementation, applicable tests and s
 | Public interface and data contracts | All six current public commands implemented, including the parallel deployment interface |
 | CA signing and agent compatibility | Certificate authority, signing and agent-assisted certificate authentication implemented and validated on both Linux distributions |
 | Real deployment and recovery | Secure deployment validated on Ubuntu and AlmaLinux; controlled rollback validated on Ubuntu and AlmaLinux |
-| Runspace initialization and concurrency | Parallel orchestration validated; 50 and 100 simulated target scale tests pending |
-| Pester and security validation | Phase 8 baseline: 1,960 passing Pester tests; real parallel deployment and controlled recovery validated; larger scale tests pending |
+| Runspace initialization and concurrency | Parallel orchestration and scale tests with 50 and 100 simulated targets validated |
+| Pester and security validation | Phase 9: real parallel deployment, controlled recovery and ten additional scale integration tests validated |
 
 Simulation evaluates orchestration, not production network throughput or compatibility with untested distributions.
 
