@@ -194,8 +194,7 @@ Phase 7 validation:
 - Successful deployment result logging.
 
 Real integration checks were executed manually.
-Larger simulated deployments with 50 and 100 targets remain
-to be validated.
+Simulated deployments with 50 and 100 targets have been validated.
 
 ## Security considerations
 
@@ -233,6 +232,15 @@ Validation completed:
 - Administrative access, certificate group isolation and managed file
   integrity verified after recovery.
 
-Next phase: integration and large-scale validation with 50 and 100 simulated targets.
+Phase 9: integration and scale validation completed.
+
+- Ten passing integration tests covering 750 simulated inventory records.
+- Throttle limits 1, 5, 10 and 20 verified.
+- Mixed failures and rollback isolation verified.
+- Incorrect host keys and expired certificates rejected on both real targets.
+
+See [Phase 9 test evidence](docs/evidence/Phase9-Integration-Scale-Tests.md).
+
+Next phase: final MVP quality review.
 
 The approved MVP remains unchanged.
