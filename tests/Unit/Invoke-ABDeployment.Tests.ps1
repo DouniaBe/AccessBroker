@@ -218,6 +218,37 @@ Describe 'Invoke-ABDeployment' {
             ).Count | Should -Be 2
         }
 
+        It 'Preserves deployment results when result logging fails' {
+
+            Mock Write-ABLogEvent -ModuleName AccessBroker {
+                if (
+                    $EventType -eq 'DeploymentResult' -and
+                    $TargetHost -eq 'server-a.example.invalid'
+                ) {
+                    throw 'Synthetic logging failure.'
+                }
+            }
+
+            $results = @(Invoke-ABDeployment @deploymentParams)
+
+            $results.Count | Should -Be 2
+
+            $results[0].Status | Should -BeExactly 'Succeeded'
+            $results[0].LogSucceeded | Should -BeFalse
+
+            $results[1].Status | Should -BeExactly 'Succeeded'
+            $results[1].LogSucceeded | Should -BeTrue
+
+            Should -Invoke Write-ABLogEvent `
+                -ModuleName AccessBroker `
+                -Times 2 `
+                -Exactly `
+                -Scope It `
+                -ParameterFilter {
+                    $EventType -eq 'DeploymentResult'
+                }
+        }
+
         It 'Writes simulated deployment results to the JSONL log' {
 
             $results = @(Invoke-ABDeployment @deploymentParams)
@@ -241,6 +272,61 @@ Describe 'Invoke-ABDeployment' {
             )
 
             $deploymentEvents.Count | Should -Be 2
+
+            $runIds = @(
+                $results.RunId | Sort-Object -Unique
+            )
+
+            $runIds.Count | Should -Be 1
+            $runIds[0] | Should -Match '^[a-f0-9]{32}$'
+
+            @(
+                $results.OperationId | Sort-Object -Unique
+            ).Count | Should -Be 2
+
+            $runEvents = @(
+                $events | Where-Object Component -eq 'Deployment'
+            )
+
+            $runEvents.Count | Should -Be 6
+
+            @(
+                $runEvents | Where-Object OperationId -ne $runIds[0]
+            ).Count | Should -Be 0
+
+            $runEvents[0].Event |
+                Should -BeExactly 'DeploymentStarted'
+
+            $runEvents[-1].Event |
+                Should -BeExactly 'DeploymentFinished'
+
+            @(
+                $runEvents |
+                    Where-Object Event -eq 'DeploymentConfiguration'
+            ).Count | Should -Be 2
+
+            @(
+                $runEvents |
+                    Where-Object Event -eq 'DeploymentRollback'
+            ).Count | Should -Be 0
+
+            foreach ($result in $results) {
+
+                $resultEvent = @(
+                    $deploymentEvents |
+                        Where-Object Host -eq $result.Host
+                )
+
+                $resultEvent.Count | Should -Be 1
+
+                $resultEvent[0].Message |
+                    Should -Match (
+                        'RecordNumber={0}; ResultId={1}' -f (
+                            $result.RecordNumber,
+                            $result.OperationId
+                        )
+                    )
+            }
 
             @(
                 $deploymentEvents | Where-Object TransportMode -eq 'Simulated'
@@ -287,70 +373,139 @@ Describe 'Invoke-ABDeployment' {
             $results[2].Status | Should -BeExactly 'Succeeded'
         }
 
-        It 'Continues after an unexpected simulated worker failure' {
+        It 'Continues after a simulated apply failure' {
 
-            Mock Invoke-ABServerDeployment -ModuleName AccessBroker {
+            $params = $script:deploymentParams.Clone()
 
-                if ($Server.Host -eq 'server-a.example.invalid') {
-                    throw 'Synthetic worker failure.'
-                }
+            $params.ThrottleLimit = 2
+            $params.SimulatedFailureHosts = @(
+                'server-a.example.invalid'
+            )
 
-                if ($Server.Host -ne 'server-b.example.invalid') {
-                    throw 'Unexpected simulated target.'
-                }
-
-                $timestamp = [datetime]::UtcNow.ToString('o')
-
-                [pscustomobject]@{
-                    OperationId               = [guid]::NewGuid().ToString('N')
-                    Host                      = $Server.Host
-                    Port                      = $Server.Port
-                    Group                     = $Server.Group
-                    TransportMode             = 'Simulated'
-                    Status                    = 'Succeeded'
-                    Stage                     = 'Complete'
-                    BackupCreated             = $true
-                    ConfigurationValidated    = $true
-                    ReloadSucceeded           = $true
-                    CertificateLoginSucceeded = $true
-                    AdminConnectionVerified   = $true
-                    RollbackStatus            = 'NotRequired'
-                    CleanupSucceeded          = $true
-                    RecoveryConnectionClosed  = $true
-                    RecoveryControlPath       = $null
-                    ErrorMessage              = $null
-                    StartedAtUtc              = $timestamp
-                    FinishedAtUtc             = $timestamp
-                    DurationMs                = 0
-                }
-            }
-
-            $results = @(Invoke-ABDeployment @deploymentParams)
+            $results = @(Invoke-ABDeployment @params)
 
             $results.Count | Should -Be 2
 
             $results[0].RecordNumber | Should -Be 1
-            $results[0].Status | Should -BeExactly 'Failed'
-            $results[0].Stage | Should -BeExactly 'WorkerException'
+            $results[0].Status | Should -BeExactly 'RolledBack'
+            $results[0].Stage | Should -BeExactly 'ApplyDeployment'
+            $results[0].RollbackStatus | Should -BeExactly 'Succeeded'
+            $results[0].CleanupSucceeded | Should -BeTrue
+            $results[0].RecoveryConnectionClosed | Should -BeTrue
 
             $results[1].RecordNumber | Should -Be 2
             $results[1].Status | Should -BeExactly 'Succeeded'
             $results[1].Stage | Should -BeExactly 'Complete'
 
-            Should -Invoke Invoke-ABServerDeployment `
-                -ModuleName AccessBroker `
-                -Times 2 `
-                -Exactly `
-                -Scope It
+            $logPath = Join-Path `
+                $script:deploymentRuntime `
+                'logs/accessbroker.jsonl'
 
-            Should -Invoke Invoke-ABServerDeployment `
-                -ModuleName AccessBroker `
-                -ParameterFilter {
-                    $Server.Host -eq 'server-b.example.invalid'
-                } `
-                -Times 1 `
-                -Exactly `
-                -Scope It
+            $events = @(
+                Get-Content -LiteralPath $logPath |
+                    ForEach-Object { $_ | ConvertFrom-Json }
+            )
+
+            $rollbackEvents = @(
+                $events |
+                    Where-Object Event -eq 'DeploymentRollback'
+            )
+
+            $rollbackEvents.Count | Should -Be 1
+
+            $rollbackEvents[0].Host |
+                Should -BeExactly 'server-a.example.invalid'
+
+            $rollbackEvents[0].OperationId |
+                Should -BeExactly $results[0].RunId
+
+            $rollbackEvents[0].Level |
+                Should -BeExactly 'Warning'
+
+            $rollbackEvents[0].Message |
+                Should -Match 'RollbackStatus=Succeeded'
+        }
+
+        It 'Processes targets without overlap when throttle is one' {
+
+            $params = $script:deploymentParams.Clone()
+
+            $params.ThrottleLimit = 1
+
+            $results = @(Invoke-ABDeployment @params)
+
+            $results.Count | Should -Be 2
+
+            @(
+                $results | Where-Object Status -eq 'Succeeded'
+            ).Count | Should -Be 2
+
+            $firstStart = [datetimeoffset]::Parse(
+                $results[0].StartedAtUtc
+            )
+
+            $firstFinish = [datetimeoffset]::Parse(
+                $results[0].FinishedAtUtc
+            )
+
+            $secondStart = [datetimeoffset]::Parse(
+                $results[1].StartedAtUtc
+            )
+
+            $secondFinish = [datetimeoffset]::Parse(
+                $results[1].FinishedAtUtc
+            )
+
+            (
+                $firstFinish -le $secondStart -or
+                $secondFinish -le $firstStart
+            ) | Should -BeTrue
+        }
+
+        It 'Rejects invalid throttle limit <Limit>' -ForEach @(
+            @{ Limit = 0 }
+            @{ Limit = 33 }
+        ) {
+
+            $params = $script:deploymentParams.Clone()
+
+            $params.ThrottleLimit = $Limit
+
+            { Invoke-ABDeployment @params } |
+                Should -Throw
+
+            Test-Path -LiteralPath $script:deploymentRuntime |
+                Should -BeFalse
+        }
+
+        It 'Rejects simulation options in real mode' {
+
+            $params = $script:deploymentParams.Clone()
+
+            $params.TransportMode = 'Real'
+            $params.SimulatedDelayMilliseconds = 25
+            $params.WhatIf = $true
+
+            { Invoke-ABDeployment @params } |
+                Should -Throw
+
+            Test-Path -LiteralPath $script:deploymentRuntime |
+                Should -BeFalse
+        }
+
+        It 'Rejects an unknown simulated failure host' {
+
+            $params = $script:deploymentParams.Clone()
+
+            $params.SimulatedFailureHosts = @(
+                'unknown.example.invalid'
+            )
+
+            { Invoke-ABDeployment @params } |
+                Should -Throw
+
+            Test-Path -LiteralPath $script:deploymentRuntime |
+                Should -BeFalse
         }
     }
 }

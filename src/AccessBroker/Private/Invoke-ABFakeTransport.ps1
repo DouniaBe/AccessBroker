@@ -43,6 +43,11 @@ function Invoke-ABFakeTransport {
         SudoProbeAllowed is supported only by the two sudo
         rejection probes.
 
+    .PARAMETER DelayMilliseconds
+        Optional actual delay per simulated transport action.
+        Defaults to zero. Used for parallel deployment measurements.
+        Reported transport durations remain simulated test data.
+
     .PARAMETER Platform
         The simulated Linux distribution used by the transport.
 
@@ -174,6 +179,10 @@ function Invoke-ABFakeTransport {
         [Parameter()]
         [ValidateSet('Ubuntu', 'AlmaLinux')]
         [string]$Platform = 'Ubuntu',
+
+        [Parameter()]
+        [ValidateRange(0, 1000)]
+        [int]$DelayMilliseconds = 0,
 
         [Parameter()]
         [ValidateRange(1, 600)]
@@ -334,6 +343,11 @@ function Invoke-ABFakeTransport {
     }
 
     #endregion
+
+    # Optional actual delay for measuring parallel execution.
+    if ($DelayMilliseconds -gt 0) {
+        Start-Sleep -Milliseconds $DelayMilliseconds
+    }
 
     #region Simulate transport scenario
 

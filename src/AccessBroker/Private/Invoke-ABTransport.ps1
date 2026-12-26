@@ -44,6 +44,10 @@ function Invoke-ABTransport {
 
         This parameter cannot be supplied for OpenSsh transport.
 
+    .PARAMETER DelayMilliseconds
+        Optional actual delay per simulated transport action.
+        Only supported by Fake transport.
+
     .PARAMETER Platform
         The simulated Linux distribution used by Fake transport.
 
@@ -228,6 +232,10 @@ function Invoke-ABTransport {
         [string]$Platform = 'Ubuntu',
 
         [Parameter()]
+        [ValidateRange(0, 1000)]
+        [int]$DelayMilliseconds = 0,
+
+        [Parameter()]
         [ValidateRange(1, 600)]
         [int]$TimeoutSeconds = 30,
 
@@ -385,6 +393,10 @@ function Invoke-ABTransport {
                 throw 'Platform is only supported by Fake transport.'
             }
 
+            if ($PSBoundParameters.ContainsKey('DelayMilliseconds')) {
+                throw 'DelayMilliseconds is only supported by Fake transport.'
+            }
+
             # Real SSH communication requires an explicit
             # trusted hosts file.
 
@@ -412,6 +424,10 @@ function Invoke-ABTransport {
             $transportParams.Scenario = $Scenario
 
             $transportParams.Platform = $Platform
+
+            if ($PSBoundParameters.ContainsKey('DelayMilliseconds')) {
+                $transportParams.DelayMilliseconds = $DelayMilliseconds
+            }
 
             return Invoke-ABFakeTransport @transportParams
         }
