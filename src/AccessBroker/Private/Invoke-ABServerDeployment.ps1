@@ -15,6 +15,11 @@ function Invoke-ABServerDeployment {
         Attempts rollback when deployment cannot be completed.
         Returns a structured result without exposing SSH diagnostics.
 
+    .PARAMETER CertificateValidToUtc
+        Expiration time of the validation certificate.
+        When supplied for real deployments, expired certificates
+        are rejected before contacting the target server.
+
     .PARAMETER SimulatedDelayMilliseconds
         Optional actual delay per simulated deployment transport action.
 
@@ -60,6 +65,9 @@ function Invoke-ABServerDeployment {
         [Parameter(Mandatory)]
         [ValidateNotNullOrEmpty()]
         [string]$CertificatePath,
+
+        [Parameter()]
+        [datetimeoffset]$CertificateValidToUtc,
 
         [Parameter()]
         [ValidateSet('Ubuntu', 'AlmaLinux')]
@@ -163,6 +171,30 @@ function Invoke-ABServerDeployment {
 
         $result.Status = 'Skipped'
         $result.Stage = 'Confirmation'
+        $stopwatch.Stop()
+        $result.FinishedAtUtc = [datetime]::UtcNow.ToString('o')
+        $result.DurationMs = $stopwatch.ElapsedMilliseconds
+
+        return [pscustomobject]$result
+    }
+
+    #endregion
+
+    #region Certificate validity
+
+    # A queued worker must not contact a server using an expired
+    # validation certificate.
+
+    if (
+        $Transport -eq 'OpenSsh' -and
+        $PSBoundParameters.ContainsKey('CertificateValidToUtc') -and
+        $CertificateValidToUtc -le [datetimeoffset]::UtcNow
+    ) {
+
+        $result.Status = 'Failed'
+        $result.Stage = 'CertificateValidity'
+        $result.ErrorMessage = 'Validation certificate expired before deployment started.'
+
         $stopwatch.Stop()
         $result.FinishedAtUtc = [datetime]::UtcNow.ToString('o')
         $result.DurationMs = $stopwatch.ElapsedMilliseconds

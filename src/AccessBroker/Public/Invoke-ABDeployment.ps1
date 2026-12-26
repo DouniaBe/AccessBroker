@@ -186,6 +186,21 @@ function Invoke-ABDeployment {
             $logParams.TargetHost = $Result.Host
         }
 
+        if (
+            $Result.Stage -eq 'Preparation' -and
+            $groupPreparationFailures.ContainsKey([string]$Result.Group)
+        ) {
+
+            $logParams.Message += '; Reason={0}' -f (
+                $groupPreparationFailures[[string]$Result.Group]
+            )
+        }
+
+        if ($Result.Stage -eq 'CertificateValidity') {
+
+            $logParams.Message += '; Reason=Validation certificate expired before deployment started.'
+        }
+
         $logSucceeded = $false
 
         try {
@@ -414,6 +429,8 @@ function Invoke-ABDeployment {
     $transport = 'Fake'
     $workPath = $null
     $groupContexts = @{}
+    $groupPreparationFailures = @{}
+    $ownedAgentCertificates = [System.Collections.Generic.List[object]]::new()
 
     if ($TransportMode -eq 'Real') {
 
@@ -461,7 +478,7 @@ function Invoke-ABDeployment {
 
         if (Get-Item -LiteralPath $agentCertificatePath `
                 -Force -ErrorAction SilentlyContinue) {
-            throw 'An existing companion certificate must not be overwritten.'
+            throw 'A companion certificate already exists. The validation key may be in use by another deployment.'
         }
 
         $fingerprint = Get-ABPublicKeyFingerprint `
@@ -545,6 +562,8 @@ function Invoke-ABDeployment {
         # Prepare each group's validation context outside server workers.
         foreach ($group in $groups) {
 
+            $preparationFailure = 'Group validation preparation failed.'
+
             try {
 
                 $accounts = $policy.ServerGroups[$group].Accounts
@@ -577,6 +596,8 @@ function Invoke-ABDeployment {
                     continue
                 }
 
+                $preparationFailure = 'Validation account or principal is not authorized.'
+
                 if ($accounts.Keys -cnotcontains $ValidationAccount) {
                     throw 'Validation account is not authorized for this group.'
                 }
@@ -600,6 +621,8 @@ function Invoke-ABDeployment {
                     60,
                     $permission.MaxValidityMinutes
                 )
+
+                $preparationFailure = 'Unable to prepare validation principals.'
 
                 $principalLines = @(
                     foreach ($account in ($accounts.Keys | Sort-Object)) {
@@ -632,16 +655,7 @@ function Invoke-ABDeployment {
                     [System.IO.UnixFileMode]384
                 )
 
-                $query = @{
-                    RuntimePath = $paths.RootPath
-                    UserName    = $ValidationUserName
-                    Principal   = $permission.Principal
-                    Group       = $group
-                }
-
-                $previousSerials = @(
-                    Get-ABCertificate @query | ForEach-Object { $_.Serial }
-                )
+                $preparationFailure = 'Certificate issuance failed.'
 
                 $issueParams = @{
                     UserName        = $ValidationUserName
@@ -652,24 +666,44 @@ function Invoke-ABDeployment {
                     PolicyPath      = $PolicyPath
                     RuntimePath     = $paths.RootPath
                     Confirm         = $false
+                    ErrorAction     = 'Stop'
                 }
 
-                $null = New-ABCertificate @issueParams
+                $issued = @(New-ABCertificate @issueParams)
 
-                $records = @(
-                    Get-ABCertificate @query -Status Active |
-                        Where-Object {
-                            $_.PublicKeyFingerprint -ceq $fingerprint -and
-                            $previousSerials -notcontains $_.Serial
-                        }
-                )
+                $preparationFailure = 'The issued certificate result is invalid.'
 
-                if ($records.Count -ne 1) {
-                    throw 'Unable to identify the issued certificate.'
+                if (
+                    $issued.Count -ne 1 -or
+                    $null -eq $issued[0]
+                ) {
+
+                    throw 'Unexpected certificate issuance result.'
                 }
+
+                $issuedCertificate = $issued[0]
+                $now = [datetimeoffset]::UtcNow
+
+                if (
+                    $issuedCertificate.Serial -le 0 -or
+                    $issuedCertificate.UserName -cne $ValidationUserName -or
+                    $issuedCertificate.Principal -cne $permission.Principal -or
+                    $issuedCertificate.Group -cne $group -or
+                    $issuedCertificate.PublicKeyFingerprint -cne $fingerprint -or
+                    [string]::IsNullOrWhiteSpace($issuedCertificate.CertificatePath) -or
+                    $null -eq $issuedCertificate.ValidFromUtc -or
+                    $null -eq $issuedCertificate.ValidToUtc -or
+                    [datetimeoffset]$issuedCertificate.ValidFromUtc -gt $now -or
+                    [datetimeoffset]$issuedCertificate.ValidToUtc -le $now
+                ) {
+
+                    throw 'Issued certificate metadata does not match the request.'
+                }
+
+                $preparationFailure = 'Invalid issued certificate path.'
 
                 $certificatePath = [System.IO.Path]::GetFullPath(
-                    [string]$records[0].CertificatePath,
+                    [string]$issuedCertificate.CertificatePath,
                     $paths.RootPath
                 )
 
@@ -686,60 +720,116 @@ function Invoke-ABDeployment {
                     ) -or
                     -not [System.IO.File]::Exists($certificatePath)
                 ) {
+
                     throw 'Invalid issued certificate path.'
                 }
 
-                # Temporarily associate the public certificate with its key.
-                # Never overwrite existing files or copy private keys.
-                [System.IO.File]::Copy(
-                    $certificatePath,
-                    $agentCertificatePath,
-                    $false
-                )
+                $preparationFailure = 'Invalid issued certificate identity.'
 
-                try {
-                    & /usr/bin/ssh-add -C -t ($validity * 60) `
-                        $ValidationKeyPath | Out-Host
-
-                    $addExitCode = $LASTEXITCODE
-
-                } finally {
-                    Remove-Item -LiteralPath $agentCertificatePath `
-                        -ErrorAction Stop
-                }
-
-                # Verify the exact certificate identity; ssh-add may return
-                # a non-zero exit code even after adding the certificate.
                 $certificateParts = (
                     Get-Content -LiteralPath $certificatePath -TotalCount 1
                 ).Trim() -split '\s+'
+
+                if (
+                    $certificateParts.Count -lt 2 -or
+                    $certificateParts[0] -cnotmatch '-cert-v01@openssh\.com$' -or
+                    $certificateParts[1] -cnotmatch '^[A-Za-z0-9+/]+={0,2}$'
+                ) {
+
+                    throw 'Unexpected certificate identity format.'
+                }
 
                 $certificateIdentity = '{0} {1}' -f (
                     $certificateParts[0],
                     $certificateParts[1]
                 )
 
-                $agentKeys = @(& /usr/bin/ssh-add -L)
+                # Inspect the agent before modifying it.
 
-                if ($LASTEXITCODE -ne 0) {
-                    throw 'Unable to inspect the SSH agent.'
-                }
+                $preparationFailure = 'Unable to inspect the SSH agent.'
 
-                $loadedCertificates = @(
-                    $agentKeys | Where-Object {
-                        ($_.Trim() -split '\s+' |
-                            Select-Object -First 2) -join ' ' -ceq
-                            $certificateIdentity
+                $agentBefore = Invoke-ABDeploymentAgent -Action List
+
+                $existingCount = @(
+                    $agentBefore.Identities | Where-Object {
+                        $_ -ceq $certificateIdentity
                     }
-                )
+                ).Count
 
-                if ($loadedCertificates.Count -ne 1) {
-                    throw 'Validation certificate is unavailable in the SSH agent.'
+                if ($existingCount -gt 1) {
+
+                    throw 'Unexpected duplicate certificate identity.'
                 }
 
-                if ($addExitCode -ne 0) {
-                    Write-Verbose 'Certificate presence verified after ssh-add.'
+                if ($existingCount -eq 0) {
+
+                    $preparationFailure = 'Unable to associate the validation certificate. The validation key may already be in use.'
+
+                    # Never overwrite an existing companion certificate.
+
+                    [System.IO.File]::Copy(
+                        $certificatePath,
+                        $agentCertificatePath,
+                        $false
+                    )
+
+                    try {
+
+                        # Register ownership before attempting ssh-add.
+                        # The command can fail after modifying the agent.
+
+                        $ownedAgentCertificates.Add(
+                            [pscustomobject]@{
+                                Path     = $certificatePath
+                                Identity = $certificateIdentity
+                            }
+                        )
+
+                        $preparationFailure = 'Unable to load the validation certificate into the SSH agent.'
+
+                        $addResult = Invoke-ABDeploymentAgent `
+                            -Action Add `
+                            -Path $ValidationKeyPath `
+                            -LifetimeSeconds ($validity * 60)
+
+                    } finally {
+
+                        try {
+
+                            Remove-Item `
+                                -LiteralPath $agentCertificatePath `
+                                -ErrorAction Stop
+
+                        } catch {
+
+                            $preparationFailure = 'Unable to remove the temporary companion certificate.'
+
+                            throw
+                        }
+                    }
+
+                    $preparationFailure = 'Unable to verify the validation certificate in the SSH agent.'
+
+                    $agentAfter = Invoke-ABDeploymentAgent -Action List
+
+                    $loadedCertificates = @(
+                        $agentAfter.Identities | Where-Object {
+                            $_ -ceq $certificateIdentity
+                        }
+                    )
+
+                    if ($loadedCertificates.Count -ne 1) {
+
+                        throw 'Validation certificate is unavailable in the SSH agent.'
+                    }
+
+                    if ($addResult.ExitCode -ne 0) {
+
+                        Write-Verbose 'Certificate presence verified after ssh-add.'
+                    }
                 }
+
+                # A pre-existing agent identity is never owned by this run.
 
                 $groupContexts[$group] = @{
                     CAPublicKeyPath   = $paths.CAPublicKeyPath
@@ -747,10 +837,15 @@ function Invoke-ABDeployment {
                     ValidationUser    = $ValidationAccount
                     ValidationKeyPath = $ValidationKeyPath
                     CertificatePath   = $certificatePath
+                    CertificateValidToUtc = [datetimeoffset]$issuedCertificate.ValidToUtc
                 }
 
             } catch {
-                Write-Warning "Validation preparation failed for group '$group'."
+                $groupPreparationFailures[$group] = $preparationFailure
+
+                Write-Warning (
+                    "Validation preparation failed for group '$group': $preparationFailure"
+                )
             }
         }
 
@@ -768,7 +863,10 @@ function Invoke-ABDeployment {
                     -RecordNumber $number `
                     -Status 'Failed' `
                     -Stage 'Preparation' `
-                    -Message 'Group validation preparation failed.'
+                    -Message (
+                        $groupPreparationFailures[$target.Group] ??
+                        'Group validation preparation failed.'
+                    )
 
                 Write-ABDeploymentOutcome -Result $results[$number]
 
@@ -881,6 +979,52 @@ function Invoke-ABDeployment {
         }
 
     } finally {
+
+        foreach ($ownedCertificate in $ownedAgentCertificates) {
+
+            try {
+
+                $agentState = Invoke-ABDeploymentAgent -Action List
+
+                if ($agentState.Identities -cnotcontains $ownedCertificate.Identity) {
+
+                    continue
+                }
+
+                # Verify that the certificate file still describes
+                # the same identity before requesting removal.
+
+                $currentParts = (
+                    Get-Content -LiteralPath $ownedCertificate.Path -TotalCount 1
+                ).Trim() -split '\s+'
+
+                if (
+                    $currentParts.Count -lt 2 -or
+                    ('{0} {1}' -f $currentParts[0], $currentParts[1]) -cne
+                        $ownedCertificate.Identity
+                ) {
+
+                    throw 'Owned certificate identity has changed.'
+                }
+
+                $null = Invoke-ABDeploymentAgent `
+                    -Action Remove `
+                    -Path $ownedCertificate.Path
+
+                $agentState = Invoke-ABDeploymentAgent -Action List
+
+                if ($agentState.Identities -ccontains $ownedCertificate.Identity) {
+
+                    throw 'Owned certificate remains present in the SSH agent.'
+                }
+
+            } catch {
+
+                Write-Warning `
+                    -Message 'Unable to remove a validation certificate loaded by this deployment.' `
+                    -WarningAction Continue
+            }
+        }
 
         if ($workPath -and [System.IO.Directory]::Exists($workPath)) {
 
