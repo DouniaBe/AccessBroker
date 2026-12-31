@@ -1,0 +1,64 @@
+name: AccessBroker - Pester Tests
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pester-tests:
+    name: PowerShell Unit and Integration Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Verify environment
+        run: |
+          $PSVersionTable
+
+          Get-Command ssh, scp, ssh-keygen, ssh-keyscan, ssh-agent, ssh-add `
+            -ErrorAction Stop |
+            Select-Object Name, Source |
+            Format-Table -AutoSize
+
+      - name: Install Pester
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          Install-Module -Name Pester `
+            -RequiredVersion 6.3.0 `
+            -Repository PSGallery `
+            -Scope CurrentUser `
+            -Force `
+            -AllowClobber
+
+          Import-Module Pester -RequiredVersion 6.3.0
+
+          Get-Module Pester |
+            Select-Object Name, Version
+
+      - name: Run Pester tests
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          Import-Module Pester -RequiredVersion 6.3.0
+
+          $result = Invoke-Pester `
+            -Path @('./tests/Unit', './tests/Integration') `
+            -Output Normal `
+            -PassThru
+
+          if ($result.Result -ne 'Passed' -or $result.PassedCount -eq 0) {
+              throw 'Pester test validation failed.'
+          }
