@@ -349,7 +349,8 @@ Invoke-Pester `
 
 ### Validation results
 
-The latest completed validation on 26 December 2026 produced:
+The local and real-environment validation completed on
+26 December 2026 produced:
 
 | Validation | Result |
 |---|---|
@@ -388,6 +389,19 @@ on 100 real servers.
 See [Phase 9 integration and scale test evidence](docs/evidence/Phase9-Integration-Scale-Tests.md).
 See [Real deployment test evidence](docs/evidence/Real-Deployment-Tests.md).
 
+### Continuous integration
+
+GitHub Actions automatically runs the complete Pester test
+suite on Ubuntu 24.04 using Pester 6.3.0.
+
+The first successful CI execution on 31 December 2026 returned
+1980 passed tests, with no failures or skipped tests.
+
+The workflow runs automatically on every push and can also
+be triggered manually.
+
+See the [GitHub Actions workflow](.github/workflows/pester.yml).
+
 ## Security considerations
 
 - Never commit private keys, passphrases or real infrastructure details.
@@ -419,12 +433,25 @@ See [Real deployment test evidence](docs/evidence/Real-Deployment-Tests.md).
 
 ## Documentation
 
-See [Architecture](docs/Architecture.md) for the system design,
-security controls and implementation decisions.
+- [Architecture](docs/Architecture.md) — system design, security
+  controls, implementation decisions and operational lessons.
+- [Operational Guidance](docs/Operational-Guidance.md) — initial
+  server provisioning, operational limitations and manual recovery.
+- [Integration and scale testing](docs/evidence/Phase9-Integration-Scale-Tests.md)
+  — automated scalability and failure isolation evidence.
+- [Real deployment testing](docs/evidence/Real-Deployment-Tests.md)
+  — validation on Ubuntu and AlmaLinux.
+
+## AI usage
+
+ChatGPT and Claude were used to support technical research,
+code suggestions, debugging, test development and documentation.
+AI-assisted code was reviewed, adapted and combined with
+manually written code.
 
 ## Project status
 
-The approved MVP is functionally implemented.
+The approved MVP is functionally implemented and validated.
 
 - Phase 7: secure server deployment and rollback validation.
 - Phase 7.1: recovery handling improvements.
@@ -432,8 +459,8 @@ The approved MVP is functionally implemented.
 - Phase 9: integration, scalability and security validation.
 - Phase 10: certificate lifecycle, error reporting, expiration
   checks and concurrent logging improvements.
+- Continuous integration with GitHub Actions.
+- Operational guidance and security risk analysis.
 
-The project is currently in its final documentation and
-evaluation preparation phase.
-
-The approved MVP scope remains unchanged.
+The core functionality and continuous integration workflow
+have been implemented and validated.

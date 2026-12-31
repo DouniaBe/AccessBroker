@@ -2,7 +2,7 @@
 
 - **Version:** 1.0
 - **Status:** Functional MVP implemented and validated
-- **Last updated:** 26 December 2026
+- **Last updated:** 31 December 2026
 
 This document describes the implemented AccessBroker architecture,
 its design decisions, security controls, validation results and
@@ -852,6 +852,100 @@ as technical research and design references.
 - [Teleport authentication architecture](https://goteleport.com/docs/reference/architecture/authentication/)
 - [PowerShell remoting over SSH](https://learn.microsoft.com/en-us/powershell/scripting/learn/remoting/ssh-remoting-in-powershell-core?view=powershell-7)
 - [Ansible documentation](https://docs.ansible.com/ansible/latest/)
+### 7.2 Operational lessons learned and risk analysis
+
+Real deployment validation on Ubuntu and AlmaLinux demonstrated
+that secure SSH automation requires more than generating certificates
+and transferring configuration files.
+
+#### SELinux and platform differences
+
+The supported Linux distributions use the same OpenSSH certificate
+mechanism but differ in service management and security policies.
+
+Ubuntu uses `ssh.service`, while AlmaLinux uses `sshd.service`.
+During AlmaLinux validation, SELinux remained in enforcing mode.
+
+Linux ownership and file permissions alone do not guarantee that
+a service can access its configuration. On SELinux-enabled systems,
+the relevant security contexts must also be correct.
+
+AccessBroker accounts for these differences through platform
+detection and distribution-aware deployment operations. Appropriate
+SELinux file contexts are restored where required.
+
+Disabling SELinux to make deployment succeed would weaken the
+security of the target system and is not an acceptable solution.
+
+#### Privilege separation and sudo
+
+Deploying SSH trust configuration requires elevated privileges.
+However, granting unrestricted passwordless sudo would expose the
+target server to unnecessary administrative risk.
+
+AccessBroker therefore separates unprivileged orchestration from
+privileged server operations through a restricted, root-owned
+deployment helper.
+
+Non-interactive sudo permissions are limited to supported helper
+actions and validated transaction identifiers.
+
+The deployment prerequisite checks verify the required access
+profile and reject unexpected passwordless operations. These checks
+are not intended to audit every effective administrator privilege.
+
+This design reduces the privileges required by the automation
+process while retaining administrative control over initial
+server provisioning.
+
+#### Administrative lockout and recovery
+
+Changing SSH authentication configuration remotely introduces
+the risk of losing administrative access to the target server.
+
+A successful SSH configuration syntax check does not guarantee
+that certificate authentication or subsequent administrative
+connections will succeed.
+
+The deployment workflow therefore combines:
+
+- A verified administrative recovery connection.
+- Backups of affected configuration.
+- SSH configuration validation before service reload.
+- Certificate authentication verification.
+- Independent administrative authentication verification.
+- Rollback attempts when deployment validation fails.
+
+Real deployment and controlled recovery tests demonstrated
+the importance of validating both configuration correctness
+and actual authentication behavior.
+
+Rollback reduces the risk of administrative lockout but cannot
+guarantee recovery under every infrastructure failure or abrupt
+client interruption. Independent administrative recovery access
+remains necessary.
+
+#### Residual risk assessment
+
+| Risk | Mitigation | Remaining limitation |
+|---|---|---|
+| Incorrect SELinux contexts | Platform-aware context restoration | Custom security policies may require administrative review |
+| Excessive sudo privileges | Restricted helper actions and prerequisite validation | Initial sudo configuration must be trusted |
+| Administrative lockout | Backup, validation, recovery connection and rollback | Independent recovery access may still be required |
+| Client interruption | Recovery artifacts and transaction management | Automatic crash recovery is not guaranteed |
+| Concurrent independent deployments | Operational separation of runs | Concurrent use of the same validation identity is unsupported |
+
+These findings informed the implementation and validation strategy.
+The design prioritizes controlled changes, least privilege and
+recoverability over unrestricted automation.
+
+Additional reference:
+
+- [Red Hat Enterprise Linux 9 - Using SELinux](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/using_selinux/index)
+
+Related validation evidence:
+
+- [Real deployment tests](evidence/Real-Deployment-Tests.md)
 
 ## 8. Testing and validation
 
@@ -956,6 +1050,30 @@ network throughput.
 
 See [Phase 9 integration and scale test evidence](evidence/Phase9-Integration-Scale-Tests.md).
 
+### 8.6 Continuous integration
+
+GitHub Actions automatically executes the unit and integration
+test suites on Ubuntu 24.04 using Pester 6.3.0.
+
+The workflow runs on every push and can also be started manually.
+
+The first successful CI execution produced the following results:
+
+| Metric | Result |
+|---|---:|
+| Passed tests | 1980 |
+| Failed tests | 0 |
+| Skipped tests | 0 |
+| Test execution time | 136.35 seconds |
+
+The workflow uses read-only repository permissions and does not
+require access to real deployment servers or operational SSH keys.
+
+CI complements the real deployment validation rather than
+replacing it.
+
+See the [GitHub Actions workflow](../.github/workflows/pester.yml).
+
 ## 9. Extensibility
 
 The component boundaries allow additional policies,
@@ -964,14 +1082,12 @@ and reporting without replacing the deployment workflow.
 
 Previously identified optional extensions include:
 
-- Automated Pester execution through GitHub Actions.
 - Legacy SSH key audit and controlled migration.
 - Extended certificate audit and expiration reporting.
 - Key Revocation Lists.
 - Automatic certificate renewal.
 
-Other optional extensions identified during proposal development
-remain subject to scope, feasibility and teaching feedback.
+Future extensions remain subject to scope and feasibility.
 
 These extensions are not required for completion of the
 approved MVP.
@@ -991,6 +1107,10 @@ approved MVP.
 - Simulated scale results cannot establish real production
   performance for 50 or 100 physical servers.
 
+For initial server provisioning, operational restrictions and
+manual recovery procedures, see
+[Operational Guidance](Operational-Guidance.md).
+
 ## 11. Implementation status
 
 The approved MVP is functionally implemented.
@@ -1005,11 +1125,11 @@ The approved MVP is functionally implemented.
 | Parallel deployment | Validated |
 | Integration and scale testing | Validated |
 | Certificate lifecycle and logging hardening | Validated |
-| Final documentation and evaluation preparation | In progress |
+| Operational documentation | Completed |
+| Continuous integration | Implemented and validated |
 
-The technical MVP review is complete. Final documentation,
-administrative crash recovery guidance and evaluation preparation
-remain part of project finalization.
+The core functionality and continuous integration workflow
+have been implemented and validated.
 
-Additional features will only be considered after reviewing
-the existing MVP and receiving teaching feedback.
+Operational guidance documents server provisioning, current
+limitations and manual recovery procedures.
